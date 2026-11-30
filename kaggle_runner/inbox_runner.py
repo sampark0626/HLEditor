@@ -47,7 +47,7 @@ import config  # noqa: E402
 import soccer_highlights as sh  # noqa: E402
 import theme_scan  # noqa: E402
 import youtube_uploader as yt_up  # noqa: E402
-from kaggle_runner import grouping, naming  # noqa: E402
+from kaggle_runner import field_end, grouping, naming  # noqa: E402
 from kaggle_runner.analysis import analyze_candidates  # noqa: E402
 from kaggle_runner.common import (  # noqa: E402
     AUTH_HELP,
@@ -128,6 +128,9 @@ class Settings:
     # 클립 보관이 꼭 필요해 HL_CLIPS와 상관없이 클립을 남기고, 클립 보관에 실패하면 예전처럼 바로 게시한다.
     hl_review: bool = False
     review_url: str = ""              # 비밀값 REVIEW_URL — 검토 알림을 누르면 열 검토 페이지 주소(Apps Script 웹 앱)
+    # 비밀값 HL_FIELD_END — 클립을 보관할 때 어느 쪽 골대 앞 장면인지 배경 색으로 가려 clips_*.json의 `end`에 적는다
+    # (골대 쪽 판별 L1, field_end.py). 기본 켬 — 확신이 없으면 모름(null)이라 켜 두어도 해가 없다. "0"으로 끈다.
+    field_end: bool = True
     # 월간 영상(Phase 3). 비밀값으로 바꿀 수 있다: MONTHLY_TARGET_MIN, MONTHLY_CRF.
     # 클립 보관 기간(월간 done + 7일, 경기일 + 75일)은 일부러 비밀값으로 열지 않았다 — Apps Script의 "정리 7일 전 알림"이
     # 같은 날짜를 계산해야 하는데 Apps Script는 Kaggle 비밀값을 못 읽는다. retention.py·Code.gs의 상수와 clip_rules.json이 기준.
@@ -192,6 +195,7 @@ def settings_from(secrets: dict, args) -> Settings:
         hl_clips=truthy(secrets.get("HL_CLIPS")) or args.clips,
         hl_review=truthy(secrets.get("HL_REVIEW")) or args.review,
         review_url=str(secrets.get("REVIEW_URL") or "").strip(),
+        field_end=secrets.get("HL_FIELD_END") is None or truthy(secrets.get("HL_FIELD_END")),
         monthly_target_min=num("MONTHLY_TARGET_MIN", 6.0),
         monthly_crf=num("MONTHLY_CRF", 20, int),
         hl_theme=truthy(secrets.get("HL_THEME")) or args.theme,
@@ -203,6 +207,8 @@ def settings_from(secrets: dict, args) -> Settings:
         s.theme_fps = theme_scan.THEME_FPS
     if not s.weekly_max_min > 0:
         s.weekly_max_min = 7.0
+    if args.no_field_end:
+        s.field_end = False
     if args.settle_sec is not None:
         s.settle_sec = args.settle_sec
     if args.wait_part_min is not None:
@@ -1097,11 +1103,20 @@ class InboxRunner:
     def _upload_clips(self, match_date: str, label: str, built, uploaded: list[RemoteFile]) -> list[dict]:
         """클립을 06_clips에 올리고 clips_*.json의 `clips` 항목을 만든다. 올린 파일은 uploaded에 쌓는다."""
         clips = []
+        ref = field_end.load_reference() if self.s.field_end else None
         for idx, (path, timeline) in enumerate(zip(built.clips, _clip_timeline(built), strict=True), start=1):
+            if ref is not None:             # 골대 쪽(건물/나무) — 확신이 없으면 None으로 둔다(검토 페이지에서 사람이 누름)
+                timeline["end"], why = field_end.detect_clip_end(
+                    path, [c["peak"] for c in timeline["cands"]], timeline["src_start"], timeline["dur"], ref)
+                self.log(f"[{label}] 클립 {idx} 골대 쪽: {timeline['end'] or '모름'} ({why})")
             name = naming.clip_name(match_date, label, idx)
             _, file_id = self.store.upload_with_id(path, "clips", name)
             uploaded.append(RemoteFile(id=file_id, name=name, size=0, created_utc=self.now()))
             clips.append({"idx": idx, "name": name, "file_id": file_id, **timeline})
+        if ref is not None and clips:
+            known = Counter(c["end"] for c in clips if c["end"])
+            self.log(f"[{label}] 골대 쪽 판별: 건물 {known[field_end.END_BUILDING]}, 나무 {known[field_end.END_TREE]}, "
+                     f"모름 {len(clips) - sum(known.values())}")
         return clips
 
     def _discard_clips(self, uploaded: list[RemoteFile]) -> None:
@@ -1196,6 +1211,8 @@ def parse_args(argv=None):
                     help="HL_REVIEW와 같음 — YouTube에 바로 올리지 않고 pending으로 두었다가 requests.json의 게시 요청을 처리(시험용)")
     ap.add_argument("--theme", action="store_true",
                     help="HL_THEME과 같음 — AI 테마 장면 판별 + 주간 7분 규칙(시험용, Gemini 비용이 든다)")
+    ap.add_argument("--no-field-end", action="store_true",
+                    help="HL_FIELD_END=0과 같음 — 클립의 골대 쪽(건물/나무) 자동 판별을 끈다")
     ap.add_argument("--workdir", help="임시 작업 폴더(기본: 시스템 임시 폴더/hl_inbox)")
     return ap.parse_args(argv)
 

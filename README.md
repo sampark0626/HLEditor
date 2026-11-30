@@ -45,7 +45,8 @@
 | `band_poster.py` | BAND OAuth 2.0 · 날짜별 게시글 작성 |
 | `kaggle_runner/inbox_runner.py` | **아이폰 자동 처리** — Drive `01_inbox`에 올린 영상을 Kaggle에서 처리해 YouTube 업로드 + ntfy 알림 |
 | `kaggle_runner/apps_script/Code.gs` | 아이폰 자동 처리의 실행 스위치(Google Apps Script) — 인박스에 영상이 있으면 Kaggle 커널 실행. 검토 페이지 서버 함수·매일 09:00 자동 게시도 여기 |
-| `kaggle_runner/apps_script/Review.html` | 검토 페이지(폰용) — 청백전/상대팀·장면별 공격/수비·실점·잘못 잡힘 태깅 후 게시 |
+| `kaggle_runner/apps_script/Review.html` | 검토 페이지(폰용) — 청백전/상대팀·공격 골대·장면별 공격/수비·실점·잘못 잡힘 태깅 후 게시 |
+| `kaggle_runner/field_end.py`, `field_ref.json`, `tools/make_field_ref.py` | 클립의 골대 쪽(건물/나무) 자동 판별 — 배경 색 기준(숫자만) |
 | `kaggle_runner/publish.py`·`tags.py`·`naming.py` | 검토 뒤 게시 단계, 주간/월간 클립 규칙(`tests/data/tag_rules.json`을 Apps Script와 공유), 이름 규칙 |
 | `kaggle_runner/monthly.py`·`retention.py` | 월간 영상(장면 고르기·카드·재인코딩·Drive 우선 업로드)과 클립 보관 규칙·정리(`tests/data/clip_rules.json`을 Apps Script와 공유) |
 | `kaggle_runner/run_match.py` | Kaggle 노트북에 붙여넣어 쓰는 수동 배치 러너 (2D 변환은 `ENABLE_DOTPLAY`로 선택) |

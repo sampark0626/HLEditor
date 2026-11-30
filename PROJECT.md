@@ -395,6 +395,11 @@ YouTube에 올리고, **ntfy 알림으로 그날의 BAND 글 전체**를 보낸�
    (pending·태그·publish 요청 = Apps Script, running 이후 = 러너 — `requests.json`은 Apps Script만 쓰고 러너는 읽기만).
    주간/월간 클립 규칙은 `tags.py`와 `Code.gs`가 같고 `tests/data/tag_rules.json`을 양쪽 테스트가 읽는다.
    클립 보관에 실패하면 검토 없이 예전처럼 바로 게시한다(영상을 잃지 않는다).
+8-1a. **골대 쪽 자동 판별(L1, `HL_FIELD_END` 기본 켬)** — `field_end.py`. 클립을 보관할 때 채택 후보(peak) 앞뒤 ±2초 프레임의 위쪽 40%를
+   **하늘을 뺀** HSV 색 히스토그램(좌·우 2칸)으로 줄여 `field_ref.json`의 기준 두 개(건물 쪽·나무 쪽)와 코사인 유사도로 비교하고 `clips_*.json`의
+   `end`(`building`/`tree`/`null`)에 적는다. 확신이 없으면 null(차이 작음·프레임 엇갈림·기준과 안 닮음) — 이때는 사람이 공격/수비를 누른다.
+   카메라 방향 값(`pan.pos`)은 누적 오차로 밀려 못 쓴다(MONTHLY_PLAN M3). 하늘을 안 빼면 흐린 날(흰 하늘)이 건물 쪽으로 기운다(시험에서 확인).
+   기준은 숫자뿐(`tools/make_field_ref.py`로 라벨 붙은 프레임에서 생성, 사진 비저장). 날짜별 교차 검증 오답 0 — 가을·겨울은 미확인.
 8-2. **월간 영상·클립 정리(Phase 3)** — `dailyJobs`가 매달 1일 09:00에 지난달 `monthly_{YYYY-MM}.json`을 만든다(경기 종류가 없는
    경기가 있으면 `waiting_tags` — 모두 태깅하면 즉시, 7일 뒤엔 그 경기만 빼고 `build`). 러너 `monthly.py`가 `build` 요청을 읽어 월간 대상 클립
    (`tags.monthly_eligible`)을 점수(정규화한 delta_db + confidence + 팬 상태 0.1) 순으로 경기당 4·경기일당 8개, 6분까지 고르고

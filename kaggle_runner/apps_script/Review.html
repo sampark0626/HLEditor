@@ -359,6 +359,7 @@
             onclick: function () { setGame(g, {attack_end: g.attackEnd === 'building' ? null : 'building'}); }}),
           h('button', {class: 'seg', 'aria-pressed': g.attackEnd === 'tree', text: '나무 쪽',
             onclick: function () { setGame(g, {attack_end: g.attackEnd === 'tree' ? null : 'tree'}); }})));
+        card.appendChild(h('div', {class: 'hint', text: '장면의 골대 쪽은 배경(건물/나무)으로 자동 판별해 장면 제목에 적어 두었습니다. 틀린 장면은 공격/수비를 직접 누르세요. 모름인 장면도 직접 누르면 됩니다.'}));
       } else {
         card.appendChild(h('div', {class: 'hint', text: '월간 영상에 한울타리 장면만 담으려면 장면마다 공격/수비를 골라 주세요. 주간 영상에는 영향이 없습니다.'}));
       }
@@ -403,14 +404,15 @@
       onclick: function () { tagClip(g, c, {removed: !c.removed}); }}));
     var monthly = g.kind
       ? h('span', {class: 'month' + (c.monthly ? ' in' : ''), text: c.monthly ? '월간 포함' : '월간 제외'}) : null;
-    return h('li', {class: 'clip' + (c.removed ? ' removed' : '')},
     // AI 테마 판별 표시(THEME_PLAN.md 3-7) — 이 페이지에만 보이고 영상에는 넣지 않는다
     var ai = c.source === 'ai' ? h('span', {class: 'chip ai', text: 'AI', title: 'AI만 찾은 장면(함성 없음)'})
       : c.source === 'db+ai' ? h('span', {class: 'chip ai', text: 'AI+', title: 'AI가 찾은 전개와 겹치는 함성 장면(시작을 앞당겼을 수 있음)'})
       : null;
+    return h('li', {class: 'clip' + (c.removed ? ' removed' : '')},
       h('button', {class: 'title', 'aria-expanded': open, onclick: function () { state.open[key] = !open; renderDay(); },
         text: '#' + c.idx + ' · ' + (c.shots ? '슈팅 ' + c.shots + '회 · ' : '') + fmtSec(c.dur) +
-          (c.peak != null ? ' · 원본 ' + fmtClock(c.peak) : '') + (open ? '  ▲' : '  ▼')}),
+          (c.peak != null ? ' · 원본 ' + fmtClock(c.peak) : '') +
+          (c.end === 'building' ? ' · 건물 쪽' : (c.end === 'tree' ? ' · 나무 쪽' : '')) + (open ? '  ▲' : '  ▼')}),
       open ? h('div', {class: 'preview'},
         h('iframe', {src: c.preview, allow: 'autoplay; fullscreen', allowfullscreen: true, title: '클립 ' + c.idx + ' 미리보기'}),
         h('a', {href: c.link, rel: 'noopener', text: 'Drive에서 열기 ↗'})) : null,

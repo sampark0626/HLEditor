@@ -57,6 +57,7 @@ class Harness:
         self.publish_error = None
         self.build_fail = set()
         self.verdict = lambda c: {"highlight": True, "confidence": 0.9, "type": "goal", "reason": "골"}
+        settings.setdefault("field_end", False)         # 클립 파일이 가짜 바이트라 골대 쪽 판별은 따로 시험한다(test_field_end_*)
         self.settings = ir.Settings(gemini_key="k", default_title="한울타리 FC 경기영상", **settings)
         self.notifier = Notifier("hl-topic", post=self._post, log=lambda m: None)
         monkeypatch.setattr(ir, "probe_media", self._probe)
@@ -589,6 +590,74 @@ def test_hl_clips_setting_comes_from_secret_or_cli_flag():
     for off in ("0", "", "false", "no", None, "maybe"):
         assert ir.settings_from({"HL_CLIPS": off}, ir.parse_args([])).hl_clips is False
     assert ir.settings_from({}, ir.parse_args(["--clips"])).hl_clips is True    # 로컬 시험용 스위치
+
+
+# ─── 클립의 골대 쪽(건물/나무) 자동 판별 — field_end.py (MONTHLY_PLAN.md L1) ────────
+def test_field_end_setting_is_on_by_default_and_can_be_turned_off():
+    assert ir.settings_from({}, ir.parse_args([])).field_end is True            # 기본 켬(모르면 null이라 해가 없다)
+    for on in ("1", 1, "true", "yes", "on"):
+        assert ir.settings_from({"HL_FIELD_END": on}, ir.parse_args([])).field_end is True
+    for off in ("0", 0, "", "false", "no", "off"):
+        assert ir.settings_from({"HL_FIELD_END": off}, ir.parse_args([])).field_end is False
+    assert ir.settings_from({}, ir.parse_args(["--no-field-end"])).field_end is False
+
+
+def stub_field_end(monkeypatch, answers):
+    """field_end.detect_clip_end를 가짜로 — 호출 인자를 모으고 클립 순서대로 답을 돌려준다."""
+    calls = []
+
+    def fake(path, peaks, src_start, dur, ref):
+        calls.append({"name": Path(path).name, "peaks": peaks, "src_start": src_start, "dur": dur, "ref": ref})
+        return answers[len(calls) - 1]
+
+    monkeypatch.setattr(ir.field_end, "detect_clip_end", fake)
+    return calls
+
+
+def test_field_end_is_written_into_the_clips_json(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch, hl_clips=True, field_end=True)
+    calls = stub_field_end(monkeypatch, [(ir.field_end.END_BUILDING, "+0.40"), (None, "차이 작음(+0.02)")])
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+
+    doc = h.store.read_json("clips_2026-09-27_1경기.json")
+    assert [c["end"] for c in doc["clips"]] == ["building", None]
+    assert [(c["name"], c["peaks"], c["src_start"], c["dur"]) for c in calls] == [
+        ("clip000.mp4", [100.0], 92.0, CLIP_DUR), ("clip001.mp4", [400.0], 392.0, CLIP_DUR)]
+    assert all(isinstance(c["ref"], ir.field_end.Reference) for c in calls)      # 묶여 있는 기준을 읽었다
+    assert any("골대 쪽 판별: 건물 1, 나무 0, 모름 1" in line for line in h.logs)
+    assert any("클립 2 골대 쪽: 모름 (차이 작음" in line for line in h.logs)
+    assert h.store.read_json("games_2026-09-27_1경기.json")["status"] == "auto_published"
+
+
+def test_field_end_off_skips_the_detection(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch, hl_clips=True, field_end=False)
+    calls = stub_field_end(monkeypatch, [])
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert calls == []
+    assert [c["end"] for c in h.store.read_json("clips_2026-09-27_1경기.json")["clips"]] == [None, None]
+    assert not any("골대 쪽" in line for line in h.logs)
+
+
+def test_field_end_without_a_reference_file_leaves_end_empty(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch, hl_clips=True, field_end=True)
+    calls = stub_field_end(monkeypatch, [])
+    monkeypatch.setattr(ir.field_end, "load_reference", lambda *a, **k: None)     # 기준 파일이 없거나 깨짐
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert calls == []
+    assert h.files("clips") == ["2026-09-27-1경기_c001.mp4", "2026-09-27-1경기_c002.mp4"]   # 보관은 그대로
+    assert [c["end"] for c in h.store.read_json("clips_2026-09-27_1경기.json")["clips"]] == [None, None]
+
+
+def test_field_end_runs_in_review_mode_too(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch, hl_review=True, field_end=True)
+    stub_field_end(monkeypatch, [("tree", "-0.30"), ("building", "+0.50")])
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert [c["end"] for c in h.store.read_json("clips_2026-09-27_1경기.json")["clips"]] == ["tree", "building"]
+    assert h.store.read_json("games_2026-09-27_1경기.json")["status"] == "pending"
 
 
 # ─── 알림은 올린 영상을 다 처리한 뒤 한 통만 ────────────────────────────────
