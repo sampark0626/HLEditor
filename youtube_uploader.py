@@ -487,12 +487,15 @@ def publish_highlight(
     pre_sec: float = 8.0,
     post_sec: float = 5.0,
     on_progress=None,
+    description: str | None = None,
 ) -> str:
     """하이라이트 한 편을 썸네일·슈팅 장면 설명과 함께 YouTube에 올리고 URL을 반환한다.
 
     웹 앱(routes_auth.upload_job_to_youtube)과 Kaggle 인박스 러너가 같이 쓴다.
     썸네일은 승인 구간 중 신뢰도가 가장 높은 후보의 peak 프레임을 원본(source_video)에서 뽑는다.
     썸네일 추출에 실패해도 업로드는 계속한다.
+    description: 주면 그 설명을 그대로 쓴다. 하이라이트 구간이 후보 목록과 다르게 잘린 경우
+        (러너의 7분 규칙 — THEME_PLAN.md 3-4) 후보로 계산한 시각이 틀어지므로 러너가 클립 기록으로 만들어 넘긴다.
     """
     thumb_path = None
     try:
@@ -509,8 +512,8 @@ def publish_highlight(
             else:
                 _unlink_quiet(tf.name)
 
-        desc = generate_description(candidates, approved, video_name,
-                                    pre_sec=pre_sec, post_sec=post_sec)
+        desc = description if description is not None else generate_description(
+            candidates, approved, video_name, pre_sec=pre_sec, post_sec=post_sec)
         return upload_video(output_path, title, desc, thumbnail_path=thumb_path,
                             privacy=privacy, on_progress=on_progress)
     finally:

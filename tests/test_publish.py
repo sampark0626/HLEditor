@@ -581,6 +581,18 @@ def test_description_positions_accumulate_clip_durations():
     assert "---" in lines and lines[-1].startswith("이 영상은 HLEditor")
 
 
+def test_description_counts_ai_only_clips_between_shots():
+    """HL_THEME: AI만 잡은 클립(cands 없음)과 앞당긴 클립(src_start가 이름)이 섞여도 슈팅 시각이 맞다."""
+    clips = [
+        {"idx": 1, "src_start": 85.0, "dur": 20.0, "source": "db+ai", "cands": [{"peak": 100.0, "type": "goal"}]},
+        {"idx": 2, "src_start": 297.0, "dur": 15.0, "source": "ai", "cands": []},
+        {"idx": 3, "src_start": 392.0, "dur": 13.0, "source": "db", "cands": [{"peak": 400.0, "type": "shot"}]},
+    ]
+    shots = [ln for ln in pub.description_from_clips("x", clips, 8.0).splitlines() if "슈팅 #" in ln]
+    assert shots == ["0:07 슈팅 #1  (원본 1:40)",                  # 100-8=92 → 85초부터 7초 뒤
+                     "0:35 슈팅 #2  (원본 6:40)"]                  # 20 + 15(AI 클립) + 0
+
+
 def test_description_without_shots_has_no_shot_list():
     text = pub.description_from_clips("x", [{"idx": 1, "src_start": 0, "dur": 13, "cands": [{"peak": 5, "type": "other"}]}], 8.0)
     assert "슈팅 장면" not in text and text.startswith("축구 하이라이트 — x")

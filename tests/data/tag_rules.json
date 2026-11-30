@@ -469,6 +469,95 @@
    ],
    "eligible": [],
    "weekly": []
+  },
+  {
+   "name": "청백전: AI만 잡은 클립(source ai)은 월간에서 빠진다 — 데시벨+AI는 남고, 주간은 전부",
+   "game": {
+    "kind": "scrimmage"
+   },
+   "clips": [
+    {
+     "idx": 1,
+     "end": null,
+     "source": "db"
+    },
+    {
+     "idx": 2,
+     "end": null,
+     "source": "ai"
+    },
+    {
+     "idx": 3,
+     "end": null,
+     "source": "db+ai"
+    }
+   ],
+   "eligible": [
+    1,
+    3
+   ],
+   "weekly": [
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "name": "다른 팀: 공격 클립이어도 AI만 잡은 것은 월간에서 빠진다",
+   "game": {
+    "kind": "opponent",
+    "attack_end": "building"
+   },
+   "clips": [
+    {
+     "idx": 1,
+     "end": "building",
+     "source": "ai"
+    },
+    {
+     "idx": 2,
+     "end": "building",
+     "source": "db+ai"
+    },
+    {
+     "idx": 3,
+     "end": "tree",
+     "source": "ai"
+    }
+   ],
+   "eligible": [
+    2
+   ],
+   "weekly": [
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "name": "source가 없는 옛 클립은 데시벨 클립으로 본다(월간 포함)",
+   "game": {
+    "kind": "scrimmage"
+   },
+   "clips": [
+    {
+     "idx": 1,
+     "end": null
+    },
+    {
+     "idx": 2,
+     "end": null,
+     "source": null
+    }
+   ],
+   "eligible": [
+    1,
+    2
+   ],
+   "weekly": [
+    1,
+    2
+   ]
   }
  ],
  "nameCases": [

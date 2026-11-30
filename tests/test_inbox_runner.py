@@ -108,8 +108,11 @@ class Harness:
         if any(name in str(video) for name in self.build_fail):
             raise RuntimeError("ffmpeg 실패(시험)")
         Path(out).write_bytes(b"mp4")
-        self.built.append({"video": str(video), "n": len(selected), "title": kw.get("title")})
-        merged, _ = ir.sh.get_merged_timeline(selected, ir.sh.PRE_SEC, ir.sh.POST_SEC)
+        self.built.append({"video": str(video), "n": len(selected), "title": kw.get("title"), "kw": kw})
+        if kw.get("windows") is not None:                         # HL_THEME — 7분 규칙 구간 그대로
+            merged = kw["windows"]
+        else:
+            merged, _ = ir.sh.get_merged_timeline(selected, ir.sh.PRE_SEC, ir.sh.POST_SEC)
         clips = []
         for i, _m in enumerate(merged):                           # 진짜 build_output처럼 클립 파일을 남긴다
             path = Path(workdir) / f"clip{i:03d}.mp4"
@@ -122,7 +125,7 @@ class Harness:
             raise RuntimeError(self.publish_error)
         label = video_name.rsplit("-", 1)[-1]                     # "2026-09-27-1경기" → "1경기"
         self.published.append({"label": label, "video_name": video_name, "title": title,
-                               "approved": approved, "privacy": kw.get("privacy")})
+                               "approved": approved, "privacy": kw.get("privacy"), "kw": kw})
         return f"https://youtu.be/{label}"
 
     def _post(self, url, data, headers, timeout):
@@ -353,7 +356,7 @@ def test_gpu_run_processes_2d_request_and_runs_2d(tmp_path, monkeypatch):
     h = Harness(tmp_path, monkeypatch, gpu=True)
     calls = []
     monkeypatch.setattr(ir.InboxRunner, "_run_2d",
-                        lambda self, video, selected, out, label, date, gd: calls.append(label))
+                        lambda self, video, selected, out, label, date, gd, merged=None: calls.append(label))
     h.add("two_d.mp4", 1500, start_min=0, folder="inbox_2d")
     h.add("plain.mp4", 1500, start_min=60)
     h.run()
@@ -900,3 +903,218 @@ def test_upload_folder_is_created_and_left_alone(h):
     h.run()
     assert h.files("upload") == ["uploading.mp4"]
     assert h.files("done") == [] and h.files("failed") == [] and h.published == []
+
+
+# ─── AI 테마 장면 + 7분 규칙 (HL_THEME, THEME_PLAN.md 3-4·3-5) ─────────────────
+# 가짜 후보는 peak 100·400초. 테마 모드의 데시벨 구간은 10초(앞 6 + 뒤 4) → [94,104]·[394,404].
+# 87~92초 빌드업(창 [84,95])은 첫 구간을 84초로 앞당기고(db+ai, 20초), 700~705초 원투는 안 겹쳐 AI만 클립 [697,708]이 된다.
+THEME_SCENES = [{"start": 87.0, "end": 92.0, "type": "buildup", "team": "조끼", "note": "빌드업"},
+                {"start": 700.0, "end": 705.0, "type": "combination", "team": "유니폼", "note": "원투"}]
+THEME_SPANS = [(84.0, 104.0, "db+ai"), (394.0, 404.0, "db"), (697.0, 708.0, "ai")]
+
+
+def theme_harness(tmp_path, monkeypatch, *, error=None, before=None, failed=None, **settings):
+    h = Harness(tmp_path, monkeypatch, hl_theme=True, **settings)
+    h.theme_calls = []
+
+    def fake_run_scan(video, workdir, *, duration, api_key, model, fps, log):
+        h.theme_calls.append({"video": str(video), "duration": duration, "api_key": api_key,
+                              "model": model, "fps": fps})
+        if before:
+            before()
+        if error:
+            raise error
+        return {"model": model, "fps": fps, "usage": {"in": 600000, "audio": 0, "out": 5000, "thoughts": 0,
+                                                      "calls": 6},
+                "cost_usd": 0.1575, "scenes": [dict(s) for s in THEME_SCENES], "segments": 6,
+                "failed_segments": list(failed or []),
+                "seconds": {"segments": 300.0, "scan": 160.0}, "error": None}
+
+    monkeypatch.setattr(ir.theme_scan, "run_scan", fake_run_scan)
+    return h
+
+
+def _spans(windows):
+    return [(w["start"], w["end"], w["source"]) for w in windows]
+
+
+def test_theme_off_keeps_every_call_as_before(h, monkeypatch):
+    monkeypatch.setattr(ir.theme_scan, "run_scan", lambda *a, **k: pytest.fail("HL_THEME을 끄면 부르지 않는다"))
+    h.settings.hl_clips = True
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert "windows" not in h.built[0]["kw"]                             # build_output 호출 그대로
+    assert "description" not in h.published[0]["kw"]                     # 설명은 예전처럼 publish_highlight가 만든다
+    assert "theme" not in h.store.read_json("results_2026-09-27_1경기.json")
+    clip = h.store.read_json("clips_2026-09-27_1경기.json")["clips"][0]
+    assert "source" not in clip and "themes" not in clip                # clips JSON도 예전 모양
+
+
+def test_theme_on_builds_the_seven_minute_windows_and_records_sources(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch, hl_clips=True)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+
+    call = h.theme_calls[0]
+    assert len(h.theme_calls) == 1 and call["video"].endswith("g.mp4")
+    assert (call["duration"], call["api_key"], call["model"], call["fps"]) == (1500, "k", "gemini-3.1-flash-lite", 4.0)
+    assert _spans(h.built[0]["kw"]["windows"]) == THEME_SPANS
+    assert h.built[0]["n"] == 2                                          # 채택 후보는 그대로 넘긴다
+
+    clips = h.store.read_json("clips_2026-09-27_1경기.json")["clips"]
+    assert [(c["src_start"], c["src_end"], c["source"], c["themes"]) for c in clips] == [
+        (84.0, 104.0, "db+ai", ["buildup"]), (394.0, 404.0, "db", []), (697.0, 708.0, "ai", ["combination"])]
+    assert clips[2]["cands"] == [] and [c["peak"] for c in clips[0]["cands"]] == [100.0]
+    assert h.files("clips") == [f"2026-09-27-1경기_c00{i}.mp4" for i in (1, 2, 3)]
+
+    theme = h.store.read_json("results_2026-09-27_1경기.json")["theme"]
+    assert (theme["model"], theme["fps"], theme["cost_usd"], theme["error"]) == ("gemini-3.1-flash-lite", 4.0,
+                                                                                0.1575, None)
+    assert theme["usage"]["in"] == 600000 and theme["scenes"] == THEME_SCENES
+    assert [(w["start"], w["end"], w["source"], w["peaks"]) for w in theme["windows"]] == [
+        (84.0, 104.0, "db+ai", [100.0]), (394.0, 404.0, "db", [400.0]), (697.0, 708.0, "ai", [])]
+    assert theme["windows"][2]["themes"][0]["note"] == "원투"
+    assert theme["db_clip_sec"] == [6.0, 4.0]                           # 테마 모드의 데시벨 구간은 10초
+    assert "[1경기] AI 테마 2개(구간 6개, $0.1575) → 7분 규칙: 데시벨 1 · 데시벨+AI 1 · AI 1, 00:41" in h.logs
+    assert "※" not in h.notes[0]["message"]                             # 성공은 조용히
+
+
+def test_theme_scan_runs_while_candidates_are_analyzed(tmp_path, monkeypatch):
+    import threading
+    started, analyzed = threading.Event(), threading.Event()
+    h = theme_harness(tmp_path, monkeypatch, before=lambda: (started.set(), analyzed.wait(5)))
+    plain_analyze = h._analyze
+
+    def analyze(*a, **k):
+        assert started.wait(5), "테마 판별이 후보 분석과 동시에 시작되지 않았다"
+        analyzed.set()
+        return plain_analyze(*a, **k)
+
+    monkeypatch.setattr(ir, "analyze_candidates", analyze)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert _spans(h.built[0]["kw"]["windows"]) == THEME_SPANS
+
+
+def test_theme_failure_warns_and_builds_from_decibel_scenes_only(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch, error=RuntimeError("503 UNAVAILABLE"), hl_clips=True)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert _spans(h.built[0]["kw"]["windows"]) == [(94.0, 104.0, "db"), (394.0, 404.0, "db")]
+    assert h.published[0]["label"] == "1경기"                              # 경기는 그대로 올라간다
+    assert "※ 1경기: AI 테마 판별 실패 — 데시벨 장면만으로 만들었습니다 (503 UNAVAILABLE)" in h.notes[0]["message"]
+    theme = h.store.read_json("results_2026-09-27_1경기.json")["theme"]
+    assert theme["error"] == "503 UNAVAILABLE" and theme["scenes"] == [] and len(theme["windows"]) == 2
+    assert [c["source"] for c in h.store.read_json("clips_2026-09-27_1경기.json")["clips"]] == ["db", "db"]
+
+
+def test_theme_failure_even_for_an_auth_like_error_is_only_a_warning(tmp_path, monkeypatch):
+    """테마 단계는 Drive를 건드리지 않는다 — 어떤 예외든 경고로 바꾸고 경기를 계속한다."""
+    h = theme_harness(tmp_path, monkeypatch, error=RuntimeError("invalid_grant: Token has been expired"))
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert h.files("done") == [ORIGINAL_1] and h.published
+    assert "AI 테마 판별 실패" in h.notes[0]["message"]
+
+
+def test_theme_waits_for_the_scan_even_when_analysis_fails(tmp_path, monkeypatch):
+    import time
+    finished = []
+    h = theme_harness(tmp_path, monkeypatch, before=lambda: (time.sleep(0.05), finished.append(True)))
+    monkeypatch.setattr(ir, "analyze_candidates", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("팬 분석 실패")))
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert finished == [True]                                            # 작업 폴더를 지우기 전에 끝까지 기다렸다
+    assert h.files("failed") == ["g.mp4"]
+
+
+def test_direct_publish_description_uses_the_clip_records(tmp_path, monkeypatch):
+    """바로 게시: 구간이 앞당겨져 후보로 계산한 시각이 틀어지므로 클립 기록(description_from_clips)으로 만든다."""
+    from kaggle_runner import publish as pub
+    h = theme_harness(tmp_path, monkeypatch)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    desc = h.published[0]["kw"]["description"]
+    records = [{"src_start": 84.0, "dur": CLIP_DUR, "cands": [{"peak": 100.0, "type": "goal"}]},
+               {"src_start": 394.0, "dur": CLIP_DUR, "cands": [{"peak": 400.0, "type": "goal"}]},
+               {"src_start": 697.0, "dur": CLIP_DUR, "cands": []}]
+    assert desc == pub.description_from_clips("2026-09-27-1경기", records, ir.sh.PRE_SEC)
+    assert "0:08 슈팅 #1  (원본 1:40)" in desc and "0:13 슈팅 #2  (원본 6:40)" in desc   # 84초부터라 8초 뒤
+
+
+def test_theme_without_gemini_is_skipped_but_the_limit_still_applies(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch, no_vision=True, weekly_max_min=0.25)    # 15초
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert h.theme_calls == []                                           # --no-vision이면 테마도 건너뛴다
+    assert _spans(h.built[0]["kw"]["windows"]) == [(94.0, 104.0, "db")]  # 10초 둘 → 한도 15초: 약한 쪽 제외
+    theme = h.store.read_json("results_2026-09-27_1경기.json")["theme"]
+    assert theme["skipped"] and theme["error"] is None and theme["scenes"] == []
+
+
+def test_weekly_limit_comes_from_the_setting(tmp_path, monkeypatch):
+    # 27초 — 앞당기면 20+10=30초로 넘친다 → 앞당기기를 되돌려 데시벨 장면 둘(20초)을 지키고, AI만(11초)은 못 넣는다
+    h = theme_harness(tmp_path, monkeypatch, weekly_max_min=0.45)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert _spans(h.built[0]["kw"]["windows"]) == [(94.0, 104.0, "db"), (394.0, 404.0, "db")]
+    assert any("0.45분 규칙: 데시벨 2 · 데시벨+AI 0 · AI 0, 00:20" in m for m in h.logs)
+
+
+def test_theme_review_mode_keeps_sources_for_the_review_page(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch, hl_review=True)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert h.published == []                                             # 검토 대기
+    clips = h.store.read_json("clips_2026-09-27_1경기.json")["clips"]
+    assert [c["source"] for c in clips] == ["db+ai", "db", "ai"]
+
+
+def test_theme_2d_uses_the_built_windows(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch, gpu=True)
+    seen = []
+    monkeypatch.setattr(ir.InboxRunner, "_run_2d",
+                        lambda self, video, selected, out, label, date, gd, merged=None: seen.append(merged))
+    h.add("two_d.mp4", 1500, start_min=0, folder="inbox_2d")
+    h.run()
+    assert [_spans(m) for m in seen] == [THEME_SPANS]
+
+
+def test_theme_settings_from_secrets_and_flag():
+    s = ir.settings_from({}, ir.parse_args([]))
+    assert (s.hl_theme, s.theme_model, s.theme_fps, s.weekly_max_min) == (False, "gemini-3.1-flash-lite", 4.0, 7.0)
+    s = ir.settings_from({"HL_THEME": "1", "THEME_MODEL": " gemini-3.5-flash-lite ", "THEME_FPS": "3",
+                          "WEEKLY_MAX_MIN": "6.5"}, ir.parse_args([]))
+    assert (s.hl_theme, s.theme_model, s.theme_fps, s.weekly_max_min) == (True, "gemini-3.5-flash-lite", 3.0, 6.5)
+    s = ir.settings_from({"HL_THEME": "off", "THEME_FPS": "x", "WEEKLY_MAX_MIN": "0"}, ir.parse_args([]))
+    assert (s.hl_theme, s.theme_fps, s.weekly_max_min) == (False, 4.0, 7.0)          # 틀린 값은 기본값
+    assert ir.settings_from({}, ir.parse_args(["--theme"])).hl_theme is True       # 로컬 시험용 스위치
+
+
+def test_theme_is_not_paid_for_when_there_are_no_audio_candidates(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(ir.sh, "detect_spikes", lambda video, wd, **k: [])
+    h.add("quiet.mp4", 1500, start_min=0)
+    h.run()
+    assert h.theme_calls == [] and h.published == []                     # 하이라이트 없음 — 테마 비용도 안 쓴다
+    theme = h.store.read_json("results_2026-09-27_1경기.json")["theme"]
+    assert "오디오 후보가 없어" in theme["skipped"]
+
+
+def test_theme_partial_failure_keeps_the_other_scenes_and_warns(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch, failed=["14:30: 400 bad request"])
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert _spans(h.built[0]["kw"]["windows"]) == THEME_SPANS             # 받은 장면은 그대로 쓴다
+    assert ("※ 1경기: AI 테마 판별이 구간 1개에서 실패해 그 부분은 데시벨 장면만 썼습니다 (14:30: 400 bad request)"
+            in h.notes[0]["message"])
+    assert h.store.read_json("results_2026-09-27_1경기.json")["theme"]["failed_segments"] == ["14:30: 400 bad request"]
+
+
+def test_description_failure_does_not_block_the_upload(tmp_path, monkeypatch):
+    h = theme_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(ir, "_clip_timeline", lambda built: (_ for _ in ()).throw(RuntimeError("ffprobe 실패")))
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert h.published and "description" not in h.published[0]["kw"]      # 후보 기준 설명으로 그대로 올린다
+    assert any("후보 기준 설명을 씁니다" in m for m in h.logs)

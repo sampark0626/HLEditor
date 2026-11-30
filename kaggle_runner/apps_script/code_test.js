@@ -482,6 +482,22 @@ test('reviewGetDay: 클립마다 공격/수비·월간 대상을 서버가 계�
   assert.deepStrictEqual([g.editable, g.publishable], [true, true]);
 });
 
+test('reviewGetDay: 클립 출처(source)를 보내고, 없는 옛 클립은 db — AI만 잡은 클립은 월간에서 빠진다', () => {
+  const state = stateOf(gameDoc({kind: 'scrimmage'}));
+  const doc = JSON.parse(state[`clips_${D}_1경기.json`]);
+  doc.clips[1].source = 'ai';
+  doc.clips[1].cands = [];
+  doc.clips[2].source = 'db+ai';
+  state[`clips_${D}_1경기.json`] = JSON.stringify(doc);
+  const g = plain(makeEnv({now: DEC6_NOON, state}).ctx.reviewGetDay(D)).games[0];
+  assert.deepStrictEqual(g.clips.map((c) => [c.idx, c.source, c.monthly, c.peak]), [
+    [1, 'db', true, 108],                     // source가 없는 옛 클립
+    [2, 'ai', false, null],                   // AI만 — 주간에는 있고 월간에서만 빠진다
+    [3, 'db+ai', true, 308],
+  ]);
+  assert.deepStrictEqual([g.weeklyCount, g.monthlyCount], [3, 2]);
+});
+
 test('reviewGetDay: 골대 쪽 판별(L1)이 없으면 hasEnd가 거짓이라 클립마다 공격/수비를 고르게 된다', () => {
   const env = reviewEnv();
   const g = plain(env.ctx.reviewGetDay(D)).games[0];

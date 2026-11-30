@@ -11,11 +11,13 @@ HLEditor 인박스 러너 — 폰에서 Drive에 올린 경기 영상을 Kaggle�
   인박스가 빈 뒤에도 LINGER 동안 새 업로드를 더 기다렸다가, 끝나면 ntfy 알림 한 통
   (그날 BAND 글 전체 + 확인할 일, 탭하면 복사)을 보낸다.
   2D 요청(01_inbox_2d)은 GPU 실행에서만 처리하고 결과는 Drive 05_output에 올린다.
+  HL_THEME을 켜면 후보 분석과 동시에 경기 전체를 5분 구간으로 AI에 보여 테마 장면(빌드업·패스 조합·호수비·세이브)을
+  찾고, 데시벨 장면은 모두 넣은 뒤 남은 시간을 그 장면으로 WEEKLY_MAX_MIN(기본 7분)까지 채운다(THEME_PLAN.md, theme_scan.py).
 
 실행:
   Kaggle — Apps Script가 kernel_bootstrap.py를 push하면 main([])이 불린다.
            비밀값은 비공개 데이터셋의 /kaggle/input/**/hl_secrets.json 에서 읽는다.
-  PC 로컬 시험 — python -m kaggle_runner.inbox_runner --local-inbox DIR --dry-run [--no-vision] [--clips]
+  PC 로컬 시험 — python -m kaggle_runner.inbox_runner --local-inbox DIR --dry-run [--no-vision] [--clips] [--theme]
            DIR 아래 01_inbox 등 폴더가 만들어진다. 영상을 01_inbox에 넣고 실행한다.
 """
 
@@ -32,6 +34,7 @@ import tempfile
 import time
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,6 +45,7 @@ if __package__ in (None, ""):  # python kaggle_runner/inbox_runner.py 로 직접
 import band_poster  # noqa: E402
 import config  # noqa: E402
 import soccer_highlights as sh  # noqa: E402
+import theme_scan  # noqa: E402
 import youtube_uploader as yt_up  # noqa: E402
 from kaggle_runner import grouping, naming  # noqa: E402
 from kaggle_runner.analysis import analyze_candidates  # noqa: E402
@@ -59,7 +63,7 @@ from kaggle_runner.common import (  # noqa: E402
 )
 from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: E402
 from kaggle_runner.notify import Notifier  # noqa: E402
-from kaggle_runner.publish import Publisher  # noqa: E402
+from kaggle_runner.publish import Publisher, description_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
 
@@ -129,6 +133,12 @@ class Settings:
     # 같은 날짜를 계산해야 하는데 Apps Script는 Kaggle 비밀값을 못 읽는다. retention.py·Code.gs의 상수와 clip_rules.json이 기준.
     monthly_target_min: float = 6.0   # 월간 영상 길이(분) — 이 길이에 닿을 때까지 장면을 고른다
     monthly_crf: int = 20             # 월간은 전체를 재인코딩한다(경기 하이라이트의 25보다 고화질)
+    # 비밀값 HL_THEME — 경기 전체를 5분 구간으로 AI(Lite)에 보여 빌드업·패스 조합·호수비·세이브를 찾고, 데시벨 장면은
+    # 모두 넣은 뒤 남은 시간을 그 장면으로 weekly_max_min까지 채운다(THEME_PLAN.md). 끄면 예전과 똑같다.
+    hl_theme: bool = False
+    theme_model: str = theme_scan.THEME_MODEL     # 비밀값 THEME_MODEL
+    theme_fps: float = theme_scan.THEME_FPS       # 비밀값 THEME_FPS — 초당 장면 수
+    weekly_max_min: float = 7.0       # 비밀값 WEEKLY_MAX_MIN — 주간 하이라이트 최대 길이(분), HL_THEME일 때만 적용
 
 
 def find_secrets_file(root=Path("/kaggle/input")) -> Path | None:
@@ -184,7 +194,15 @@ def settings_from(secrets: dict, args) -> Settings:
         review_url=str(secrets.get("REVIEW_URL") or "").strip(),
         monthly_target_min=num("MONTHLY_TARGET_MIN", 6.0),
         monthly_crf=num("MONTHLY_CRF", 20, int),
+        hl_theme=truthy(secrets.get("HL_THEME")) or args.theme,
+        theme_model=str(secrets.get("THEME_MODEL") or "").strip() or theme_scan.THEME_MODEL,
+        theme_fps=num("THEME_FPS", theme_scan.THEME_FPS),
+        weekly_max_min=num("WEEKLY_MAX_MIN", 7.0),
     )
+    if not s.theme_fps > 0:
+        s.theme_fps = theme_scan.THEME_FPS
+    if not s.weekly_max_min > 0:
+        s.weekly_max_min = 7.0
     if args.settle_sec is not None:
         s.settle_sec = args.settle_sec
     if args.wait_part_min is not None:
@@ -302,6 +320,31 @@ def _clip_cand(c: dict) -> dict:
     return {"peak": num(c.get("peak"), 2), "type": c.get("type"),
             "confidence": num(c.get("confidence"), 3), "delta_db": num(c.get("delta_db"), 2),
             "pan": {"pos": pan.get("pos"), "state": pan.get("state")} if pan else None}
+
+
+def _clip_timeline(built) -> list[dict]:
+    """하이라이트를 이룬 클립마다 원본 구간·실제 길이·채택 후보 — clips_*.json 클립 항목과 바로 게시 설명이 쓴다.
+
+    길이는 ffprobe로 잰 실제 값이다(하이라이트 속 위치를 누적합으로 구한다). 7분 규칙 구간(HL_THEME)이면
+    출처(`source`: db·db+ai·ai)와 AI 장면 종류(`themes`)도 붙는다 — 없는 옛 클립은 "db"로 본다(THEME_PLAN.md 3-5).
+    """
+    out = []
+    for path, merged in zip(built.clips, built.merged, strict=True):
+        item = {"src_start": round(float(merged["start"]), 2), "src_end": round(float(merged["end"]), 2),
+                "dur": round(float(probe_media(path).duration), 3), "end": None,
+                "cands": [_clip_cand(c) for c in merged["cands"]]}
+        if "source" in merged:
+            item["source"] = merged["source"]
+            item["themes"] = list(dict.fromkeys(t["type"] for t in merged.get("themes") or []))
+        out.append(item)
+    return out
+
+
+def _window_records(windows: list[dict]) -> list[dict]:
+    """7분 규칙 구간을 결과 JSON에 남길 만큼만(후보는 peak만 — 전체는 candidates에 있다)."""
+    return [{"start": round(float(w["start"]), 2), "end": round(float(w["end"]), 2), "source": w["source"],
+             "peaks": [round(float(c["peak"]), 2) for c in w["cands"]], "themes": w["themes"]}
+            for w in windows]
 
 
 def band_text(day: dict) -> str:
@@ -761,14 +804,32 @@ class InboxRunner:
         cands = sh.detect_spikes(str(video), game_dir, percentile=preset["percentile"],
                                  min_db=preset["min_db"])
         gemini_key = None if self.s.no_vision else self.s.gemini_key
-        info = analyze_candidates(video, game_dir, cands, gemini_key=gemini_key, log=self.log)
-        selected, maybe = sh.select_segments(cands, sh.CONF_AUTO, info["vision_used"])
+        # AI 테마 판별(HL_THEME)은 후보 분석과 동시에 돈다 — 분석이 예외로 끝나도 기다렸다가 나간다(작업 폴더를 지우기 전에)
+        theme_job = (self._start_theme(video, game_dir, group.duration, gemini_key, cands)
+                     if self.s.hl_theme else None)
+        try:
+            info = analyze_candidates(video, game_dir, cands, gemini_key=gemini_key, log=self.log)
+            selected, maybe = sh.select_segments(cands, sh.CONF_AUTO, info["vision_used"])
+        finally:
+            theme = self._finish_theme(theme_job, label, warnings) if self.s.hl_theme else None
         if self.s.max_segments:
             strongest = sorted(selected, key=lambda c: c.get("delta_db", 0), reverse=True)
             selected = sorted(strongest[: self.s.max_segments], key=lambda c: c["peak"])
         self.log(f"[{label}] 후보 {len(cands)}개 → 채택 {len(selected)}개 (확인필요 {len(maybe)}개), "
                  f"팬 {info['pan']}, 비용 ${(info['usage'] or {}).get('cost_usd', 0)}")
-        self._save_results(match_date, label, video, group, cands, info)
+        windows = None
+        if theme is not None and selected:
+            # 데시벨 구간은 10초(theme_scan.DB_PRE_SEC·DB_POST_SEC) — 13초면 데시벨 장면만으로 7분이 차 AI 장면 자리가 없다
+            windows = theme_scan.plan_windows(selected, theme["scenes"], group.duration,
+                                              pre_sec=theme_scan.DB_PRE_SEC, post_sec=theme_scan.DB_POST_SEC,
+                                              limit_sec=self.s.weekly_max_min * 60 - theme_scan.ENCODE_MARGIN_SEC)
+            theme["db_clip_sec"] = [theme_scan.DB_PRE_SEC, theme_scan.DB_POST_SEC]
+            theme["windows"] = _window_records(windows)
+            n = theme_scan.summarize(windows)
+            self.log(f"[{label}] AI 테마 {len(theme['scenes'])}개(구간 {theme.get('segments', 0)}개, "
+                     f"${theme.get('cost_usd', 0)}) → {self.s.weekly_max_min:g}분 규칙: 데시벨 {n['db']} · "
+                     f"데시벨+AI {n['db+ai']} · AI {n['ai']}, {theme_scan.mmss(n['seconds'])}")
+        self._save_results(match_date, label, video, group, cands, info, theme=theme)
 
         errors = judge_errors(cands) if info["vision_used"] else []
         billing = [e for e in errors if e.startswith(sh.BILLING_ERROR_PREFIX)]
@@ -798,11 +859,13 @@ class InboxRunner:
 
         out_mp4 = game_dir / f"highlight_{match_date}_{label}.mp4"
         quality = sh.QUALITY_PRESETS[self.s.quality]
+        extra = {"windows": windows} if windows is not None else {}      # HL_THEME을 끄면 예전 호출 그대로
         built = sh.build_output(str(video), selected, out_mp4, game_dir, title=self.s.default_title,
                                 preset=quality.get("preset"), crf=quality.get("crf"),
-                                copy_mode=bool(quality.get("copy")))
+                                copy_mode=bool(quality.get("copy")), **extra)
         selected_ids = {id(c) for c in selected}
-        approved = [i for i, c in enumerate(cands) if id(c) in selected_ids]
+        approved = [i for i, c in enumerate(cands) if id(c) in selected_ids]   # 썸네일·설명용 — 데시벨 후보 기준
+        merged_2d = built.merged if windows is not None else None
 
         originals = None
         if self.s.hl_review:
@@ -818,12 +881,13 @@ class InboxRunner:
                 self.summary["games"].append({"label": label, "date": match_date, "yt_url": None,
                                               "pending": True})
                 if group.wants_2d:
-                    self._run_2d(video, selected, out_mp4, label, match_date, game_dir)
+                    self._run_2d(video, selected, out_mp4, label, match_date, game_dir, merged=merged_2d)
                 return
             # 클립이 없으면 검토도 게시 단계도 쓸 수 없다 — 영상을 잃지 않도록 예전처럼 바로 올린다
             warnings.append("클립 보관에 실패해 검토 없이 바로 게시했습니다.")
 
-        yt_url, yt_error = self._publish(out_mp4, video, cands, approved, label, name)
+        yt_url, yt_error = self._publish(out_mp4, video, cands, approved, label, name,
+                                         built=built if windows is not None else None)
 
         # 아래에서 경고를 더 붙여도(원본 이름 변경·클립 보관) 알림에 실리도록 warnings를 같은 리스트로 둔다
         # (_record가 game["warnings"]를 그대로 담고, 알림은 마지막에 한 번 만든다).
@@ -849,23 +913,74 @@ class InboxRunner:
             self._store_clips(match_date, label, built, originals, quality, warnings,
                               yt_url=yt_url, yt_title=name, yt_error=yt_error)
         if group.wants_2d:
-            self._run_2d(video, selected, out_mp4, label, match_date, game_dir)
+            self._run_2d(video, selected, out_mp4, label, match_date, game_dir, merged=merged_2d)
 
-    def _publish(self, out_mp4, video, cands, approved, label, title):
-        """YouTube에 올린다. title은 경기 이름(naming.game_name)이고 설명 첫 줄에도 같은 이름을 쓴다."""
+    # AI 테마 판별 (THEME_PLAN.md 3-4) -----------------------------------------
+    def _start_theme(self, video, game_dir: Path, duration: float, gemini_key: str | None, cands: list):
+        """테마 판별을 스레드로 시작한다 → (pool, future). 건너뛸 때는 그 사유(str)를 돌려준다.
+
+        Gemini 키가 없거나 --no-vision이면 건너뛴다. 오디오 후보가 하나도 없으면 하이라이트가 안 나오므로
+        비용(경기당 약 $0.16)과 시간을 쓰지 않는다.
+        """
+        if not gemini_key:
+            return "Gemini 판별을 쓰지 않는 실행(키 없음·--no-vision)"
+        if not cands:
+            return "오디오 후보가 없어 하이라이트가 나오지 않는 경기"
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(theme_scan.run_scan, video, game_dir, duration=duration, api_key=gemini_key,
+                             model=self.s.theme_model, fps=self.s.theme_fps, log=self.log)
+        return pool, future
+
+    def _finish_theme(self, job, label: str, warnings: list[str]) -> dict:
+        """테마 판별 결과를 기다린다 → 결과 JSON의 `theme` 기록. 실패하면 경고를 붙이고 장면 없이(데시벨만) 돌려준다.
+
+        이 단계는 Drive를 건드리지 않으므로 인증 오류로 다시 올릴 일이 없다 — 예외는 모두 경고로 바꾼다.
+        """
+        empty = {"model": self.s.theme_model, "fps": self.s.theme_fps, "usage": None, "cost_usd": 0.0,
+                 "scenes": [], "windows": [], "error": None}
+        if isinstance(job, str):
+            return {**empty, "skipped": job}
+        pool, future = job
+        try:
+            theme = {**empty, **future.result()}
+            failed = theme.get("failed_segments") or []
+            if failed:                    # 일부 구간만 실패 — 나머지 구간 장면으로 만든다
+                self.log(f"[{label}] AI 테마 판별 일부 실패({len(failed)}구간): {failed}")
+                warnings.append(f"AI 테마 판별이 구간 {len(failed)}개에서 실패해 그 부분은 데시벨 장면만 썼습니다 "
+                                f"({failed[0][:150]})")
+            return theme
+        except Exception as e:
+            self.log(f"[{label}] AI 테마 판별 실패 — 데시벨 장면만으로 진행: {e!r}")
+            warnings.append(f"AI 테마 판별 실패 — 데시벨 장면만으로 만들었습니다 ({str(e)[:150]})")
+            return {**empty, "error": str(e)[:300]}
+        finally:
+            pool.shutdown(wait=True)
+
+    def _publish(self, out_mp4, video, cands, approved, label, title, built=None):
+        """YouTube에 올린다. title은 경기 이름(naming.game_name)이고 설명 첫 줄에도 같은 이름을 쓴다.
+
+        built를 주면(7분 규칙으로 구간이 바뀐 경우) 설명의 슈팅 시각을 클립 기록으로 다시 계산한다 —
+        검토 뒤 게시(publish.py)와 같은 description_from_clips.
+        """
         if self.s.dry_run:
             self.log(f"[{label}] (dry-run) YouTube 제목: {title}")
             return f"https://youtu.be/DRYRUN-{label}", None
+        extra = {}
+        if built is not None:
+            try:
+                extra["description"] = description_from_clips(title, _clip_timeline(built), sh.PRE_SEC)
+            except Exception as e:        # 설명 때문에 게시를 막지 않는다 — 후보 기준 설명(시각이 조금 틀릴 수 있음)으로
+                self.log(f"[{label}] 클립 기록으로 설명을 만들지 못해 후보 기준 설명을 씁니다: {e!r}")
         try:
             url = yt_up.publish_highlight(str(out_mp4), str(video), cands, approved, title, title,
                                           privacy=self.s.youtube_privacy,
-                                          pre_sec=sh.PRE_SEC, post_sec=sh.POST_SEC)
+                                          pre_sec=sh.PRE_SEC, post_sec=sh.POST_SEC, **extra)
             return url, None
         except Exception as e:
             self.log(f"[{label}] YouTube 업로드 실패: {e!r}")
             return None, str(e)[:300]
 
-    def _save_results(self, match_date, label, video, group, cands, info) -> None:
+    def _save_results(self, match_date, label, video, group, cands, info, theme=None) -> None:
         """판별 결과를 _state에 남긴다 — 나중에 PC에서 검토하거나 2D만 다시 돌릴 때 쓴다."""
         payload = {
             "date": match_date, "label": label, "sources": [f.name for f in group.files],
@@ -876,6 +991,8 @@ class InboxRunner:
                        "VISION_MODEL": sh.VISION_MODEL if info["vision_used"] else None},
             "candidates": cands,
         }
+        if theme is not None:             # HL_THEME — AI 테마 장면과 7분 규칙 구간(THEME_PLAN.md 3-5)
+            payload["theme"] = theme
         try:
             self.store.write_json(f"results_{match_date}_{label}.json",
                                   json.loads(json.dumps(payload, default=float)))
@@ -884,8 +1001,11 @@ class InboxRunner:
                 raise
             self.log(f"[{label}] 결과 JSON 저장 실패(처리는 계속): {e!r}")
 
-    def _run_2d(self, video, selected, hl_out, label, match_date, game_dir) -> None:
-        """2D(Dot Play) 변환 — GPU 실행에서만. 실패해도 하이라이트는 이미 전달됐으므로 알림만."""
+    def _run_2d(self, video, selected, hl_out, label, match_date, game_dir, merged=None) -> None:
+        """2D(Dot Play) 변환 — GPU 실행에서만. 실패해도 하이라이트는 이미 전달됐으므로 알림만.
+
+        merged: 하이라이트를 이룬 구간(HL_THEME의 7분 규칙). 없으면 채택 후보로 다시 계산한다.
+        """
         if not self.gpu:
             return
         try:
@@ -900,7 +1020,8 @@ class InboxRunner:
             device = resolve_device("auto")
             cfg = PipelineConfig(device=device, stride=rm.STRIDE)
             models = rm.resolve_models(device)
-            merged, _ = sh.get_merged_timeline(selected, sh.PRE_SEC, sh.POST_SEC)
+            if merged is None:
+                merged, _ = sh.get_merged_timeline(selected, sh.PRE_SEC, sh.POST_SEC)
             segments = [(c["start"], c["end"]) for c in merged]
             radar = game_dir / "radar.mp4"
             run_radar_segments(str(video), segments, models, cfg, device, out_video=str(radar))
@@ -976,16 +1097,11 @@ class InboxRunner:
     def _upload_clips(self, match_date: str, label: str, built, uploaded: list[RemoteFile]) -> list[dict]:
         """클립을 06_clips에 올리고 clips_*.json의 `clips` 항목을 만든다. 올린 파일은 uploaded에 쌓는다."""
         clips = []
-        for idx, (path, merged) in enumerate(zip(built.clips, built.merged, strict=True), start=1):
-            dur = probe_media(path).duration           # 실제 길이 — 하이라이트 속 위치를 누적합으로 구한다
+        for idx, (path, timeline) in enumerate(zip(built.clips, _clip_timeline(built), strict=True), start=1):
             name = naming.clip_name(match_date, label, idx)
             _, file_id = self.store.upload_with_id(path, "clips", name)
             uploaded.append(RemoteFile(id=file_id, name=name, size=0, created_utc=self.now()))
-            clips.append({"idx": idx, "name": name, "file_id": file_id,
-                          "src_start": round(float(merged["start"]), 2),
-                          "src_end": round(float(merged["end"]), 2),
-                          "dur": round(float(dur), 3), "end": None,
-                          "cands": [_clip_cand(c) for c in merged["cands"]]})
+            clips.append({"idx": idx, "name": name, "file_id": file_id, **timeline})
         return clips
 
     def _discard_clips(self, uploaded: list[RemoteFile]) -> None:
@@ -1078,6 +1194,8 @@ def parse_args(argv=None):
                     help="HL_CLIPS와 같음 — 하이라이트 클립을 06_clips에 보관하고 clips_*/games_*.json을 남긴다(시험용)")
     ap.add_argument("--review", action="store_true",
                     help="HL_REVIEW와 같음 — YouTube에 바로 올리지 않고 pending으로 두었다가 requests.json의 게시 요청을 처리(시험용)")
+    ap.add_argument("--theme", action="store_true",
+                    help="HL_THEME과 같음 — AI 테마 장면 판별 + 주간 7분 규칙(시험용, Gemini 비용이 든다)")
     ap.add_argument("--workdir", help="임시 작업 폴더(기본: 시스템 임시 폴더/hl_inbox)")
     return ap.parse_args(argv)
 

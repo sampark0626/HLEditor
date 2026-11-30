@@ -158,3 +158,25 @@ def test_overlapping_segments_merged(tmp_path, monkeypatch):
     lines = [line for line in listfile.splitlines() if line.strip()]
     assert len(lines) == 1
     assert "clip000.mp4" in lines[0]
+
+
+def test_windows_are_cut_as_given_and_returned_as_merged(tmp_path, monkeypatch):
+    """HL_THEME의 7분 규칙(theme_scan.plan_windows) — 구간을 다시 합치지 않고 그대로 자른다(THEME_PLAN.md 3-2)."""
+    cuts = []
+
+    def fake_run(cmd, cwd=None):
+        if "-ss" in cmd:
+            cuts.append((cmd[cmd.index("-ss") + 1], cmd[cmd.index("-t") + 1]))
+        from pathlib import Path
+        Path(cmd[-3]).write_bytes(b"fake-clip")
+        return ""
+
+    monkeypatch.setattr(sh, "run", fake_run)
+    windows = [{"start": 85.0, "end": 105.0, "cands": [{"peak": 100.0}], "source": "db+ai", "themes": []},
+               {"start": 297.0, "end": 312.0, "cands": [], "source": "ai", "themes": [{"type": "buildup"}]}]
+    # segments(채택 후보)로 합치면 [92, 105] 하나뿐이다 — windows가 이긴다
+    result = sh.build_output("fake_video.mp4", [{"peak": 100.0}], str(tmp_path / "out.mp4"), tmp_path,
+                             copy_mode=True, windows=windows)
+    assert result.merged is windows
+    assert sorted(cuts) == [("297.00", "15.00"), ("85.00", "20.00")]
+    assert result.clips == [tmp_path / "clip000.mp4", tmp_path / "clip001.mp4"]

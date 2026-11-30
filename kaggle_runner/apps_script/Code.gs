@@ -463,8 +463,14 @@ function weeklyClips_(clips, game) {
 }
 
 /** 월간 대상: 청백전 전부, 다른 팀은 공격 + 실점 아닌 수비(판단 불가·태깅 안 됨은 제외). */
+// AI 테마 판별만 잡은 클립(source "ai")은 월간에서 늘 뺀다 — 월간은 데시벨 중심(THEME_PLAN.md 3-6). 출처 없는 옛 클립은 "db".
+function isAiOnly_(clip) {
+  return (clip.source || 'db') === 'ai';
+}
+
 function monthlyEligible_(clips, game) {
   return weeklyClips_(clips, game).filter(function (c) {
+    if (isAiOnly_(c)) return false;
     if (isScrimmage_(game)) return true;
     if (game.kind !== KIND_OPPONENT) return false;
     var side = sideOf_(c, game);
@@ -682,6 +688,7 @@ function viewClip_(clip, game) {
     side: side, sideOverride: tag.side_override || null,
     removed: !!tag.removed, conceded: !!tag.conceded && side === DEFENSE,
     monthly: monthlyEligible_([clip], game).length > 0,
+    source: clip.source || 'db',      // db · db+ai(AI 전개를 앞에 붙임) · ai(AI만) — 검토 페이지의 배지, 영상에는 없다
     preview: 'https://drive.google.com/file/d/' + clip.file_id + '/preview',
     link: 'https://drive.google.com/file/d/' + clip.file_id + '/view'
   };

@@ -8,6 +8,8 @@
   다른 팀 경기      → 공격(attack)이면 대상, 수비(defense)이면 실점(conceded)이 아닐 때만 대상,
                      판단 불가(side=None)이면 제외
   태깅 안 된 경기   → 월간 대상 없음(종류를 모르므로)
+  AI만 잡은 클립(`source == "ai"`, THEME_PLAN.md 3-6) → 경기 종류와 상관없이 제외. 월간은 데시벨 중심이다.
+                     데시벨 클립에 AI 전개를 앞에 붙인 `db+ai`는 데시벨 클립이라 남는다. `source`가 없는 옛 클립은 "db".
 
 클립이 공격/수비인지(`side_of`):
   사람이 그 클립에 직접 누른 값(`side_override`)이 있으면 그것. 없으면 골대 쪽 판별(L1)의 `end`와 경기의
@@ -67,10 +69,17 @@ def weekly_clips(clips: list[dict], game: dict) -> list[dict]:
     return [c for c in clips if not is_removed(game, c["idx"])]
 
 
+def is_ai_only(clip: dict) -> bool:
+    """AI 테마 판별만 잡은 클립(데시벨 후보 없음). 출처가 없는 옛 클립은 데시벨 클립이다."""
+    return (clip.get("source") or "db") == "ai"
+
+
 def monthly_eligible(clips: list[dict], game: dict) -> list[dict]:
-    """월간 영상 대상 클립(원래 순서). 태깅 안 된 경기는 비어 있다."""
+    """월간 영상 대상 클립(원래 순서). 태깅 안 된 경기는 비어 있다. AI만 잡은 클립은 늘 빠진다."""
     out = []
     for clip in weekly_clips(clips, game):
+        if is_ai_only(clip):
+            continue
         if is_scrimmage(game):
             out.append(clip)
         elif game.get("kind") == KIND_OPPONENT:

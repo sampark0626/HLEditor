@@ -50,6 +50,7 @@
   .row > label { flex-basis: 100%; font-weight: 600; font-size: 15px; }
   .chip { display: inline-block; padding: 2px 10px; border-radius: 999px; background: var(--chip); font-size: 14px; }
   .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); }
+  .chip.ai { color: var(--accent); font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chips button { min-height: 40px; border-radius: 999px; background: var(--chip); }
   input[type=text] { font: inherit; width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 10px;
@@ -403,13 +404,17 @@
     var monthly = g.kind
       ? h('span', {class: 'month' + (c.monthly ? ' in' : ''), text: c.monthly ? '월간 포함' : '월간 제외'}) : null;
     return h('li', {class: 'clip' + (c.removed ? ' removed' : '')},
+    // AI 테마 판별 표시(THEME_PLAN.md 3-7) — 이 페이지에만 보이고 영상에는 넣지 않는다
+    var ai = c.source === 'ai' ? h('span', {class: 'chip ai', text: 'AI', title: 'AI만 찾은 장면(함성 없음)'})
+      : c.source === 'db+ai' ? h('span', {class: 'chip ai', text: 'AI+', title: 'AI가 찾은 전개와 겹치는 함성 장면(시작을 앞당겼을 수 있음)'})
+      : null;
       h('button', {class: 'title', 'aria-expanded': open, onclick: function () { state.open[key] = !open; renderDay(); },
         text: '#' + c.idx + ' · ' + (c.shots ? '슈팅 ' + c.shots + '회 · ' : '') + fmtSec(c.dur) +
           (c.peak != null ? ' · 원본 ' + fmtClock(c.peak) : '') + (open ? '  ▲' : '  ▼')}),
       open ? h('div', {class: 'preview'},
         h('iframe', {src: c.preview, allow: 'autoplay; fullscreen', allowfullscreen: true, title: '클립 ' + c.idx + ' 미리보기'}),
         h('a', {href: c.link, rel: 'noopener', text: 'Drive에서 열기 ↗'})) : null,
-      h('div', {class: 'tags'}, tags, monthly));
+      h('div', {class: 'tags'}, ai, tags, monthly));
   }
 
   function renderPublishBar(g) {

@@ -281,6 +281,19 @@ def test_publish_highlight_continues_without_thumbnail():
     assert up.call_args.kwargs["thumbnail_path"] is None
 
 
+def test_publish_highlight_uses_given_description_as_is():
+    """러너의 7분 규칙(HL_THEME)은 구간이 후보와 달라 설명을 클립 기록으로 만들어 넘긴다 — 그대로 쓴다."""
+    from unittest.mock import patch
+
+    with patch("youtube_uploader.extract_thumbnail", return_value=False), \
+         patch("youtube_uploader.generate_description") as gen, \
+         patch("youtube_uploader.upload_video", return_value="https://youtu.be/d") as up:
+        yt_up.publish_highlight("out.mp4", "src.mp4", [{"peak": 5.0, "confidence": 0.8, "type": "goal"}],
+                                [0], "1경기", "제목", description="미리 만든 설명")
+    gen.assert_not_called()
+    assert up.call_args.args[2] == "미리 만든 설명"
+
+
 def test_publish_highlight_skips_thumbnail_when_nothing_approved():
     from unittest.mock import patch
 

@@ -717,14 +717,19 @@ class BuildResult(NamedTuple):
     """build_output의 반환값 — 하이라이트를 이루는 클립들(클립 보관·월간 영상의 재료)."""
     clips: list    # 병합 구간마다 인코딩한 클립 파일(Path). workdir 안에 그대로 남는다 — merged와 같은 순서
     merged: list   # get_merged_timeline의 병합 구간 [{"start", "end", "cands": [...]}] (원본 영상 기준 초)
+    #                windows를 주면 그 구간 그대로("source"·"themes"도 붙어 있다)
 
 
 def build_output(video, segments, out_path, workdir, title=None,
                  preset=None, crf=None, copy_mode=False, max_height=None,
-                 on_progress=None, should_cancel=None, pre_sec=None, post_sec=None):
+                 on_progress=None, should_cancel=None, pre_sec=None, post_sec=None,
+                 windows=None):
     """선택된 구간들을 잘라 이어붙여 최종 영상 생성.
 
     반환: BuildResult(clips, merged). 기존 호출부(PC 앱·CLI)는 반환값을 쓰지 않는다.
+
+    windows: 자를 구간을 직접 준다(시작순 [{"start", "end", "cands", ...}] — theme_scan.plan_windows).
+        주면 segments를 get_merged_timeline으로 합치지 않고 그 구간을 그대로 자르고, merged로 돌려준다.
 
     title: 비어있지 않으면 영상 우상단에 작은 타이틀 워터마크를 입힌다.
     preset/crf: 인코딩 속도/용량 (기본 ENCODE_PRESET/ENCODE_CRF).
@@ -762,8 +767,10 @@ def build_output(video, segments, out_path, workdir, title=None,
     _pre  = PRE_SEC  if pre_sec  is None else pre_sec
     _post = POST_SEC if post_sec is None else post_sec
 
-    # 겹치는 구간 병합
-    merged_clips, _ = get_merged_timeline(segments, _pre, _post)
+    if windows is not None:          # 7분 규칙(theme_scan.plan_windows)이 정한 구간 그대로
+        merged_clips = windows
+    else:                            # 겹치는 구간 병합
+        merged_clips, _ = get_merged_timeline(segments, _pre, _post)
     total = len(merged_clips)
 
     def _encode_clip(i, clip_info):
