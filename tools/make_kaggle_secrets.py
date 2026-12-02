@@ -12,7 +12,9 @@
   4) 다음에 할 일(Kaggle 업로드, Apps Script, ntfy 구독)을 출력한다.
 
 토큰을 다시 발급할 때도 같은 명령을 쓴다. ntfy topic과 KICK_KEY는 이전 값을 그대로
-재사용하므로 폰 구독과 Apps Script 설정은 바꿀 필요가 없다.
+재사용하므로 폰 구독과 Apps Script 설정은 바꿀 필요가 없다. 손으로 넣은 키(HL_CLIPS·HL_REVIEW·
+HL_THEME·REVIEW_URL 등)도 이전 hl_secrets.json에서 그대로 옮겨 온다 — 안 그러면 토큰만 새로 받으려다
+검토 후 게시·클립 보관이 조용히 꺼진다.
 
 사용법:
   python tools/make_kaggle_secrets.py [--kaggle-user 아이디] [--root-name HLEditor]
@@ -77,9 +79,19 @@ def ensure_folder_tree(service, root_name: str = "HLEditor") -> tuple[str, dict]
 
 def load_previous(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def merge_previous(fresh: dict, previous: dict) -> tuple[dict, list[str]]:
+    """새로 만든 값에 이전 파일에만 있던 키(손으로 넣은 HL_* 플래그·REVIEW_URL 등)를 얹는다.
+
+    둘 다 있는 키는 새 값이 이긴다(토큰·폴더·.env의 Gemini 키 등). 옮겨 온 키 이름 목록도 돌려준다.
+    """
+    carried = sorted(k for k in previous if k not in fresh)
+    return {**fresh, **{k: previous[k] for k in carried}}, carried
 
 
 def read_properties(path: Path) -> dict:
@@ -195,12 +207,14 @@ def main(argv=None) -> int:
     topic = previous.get("NTFY_TOPIC") or f"hl-{secrets.token_urlsafe(18)}"
     kick_key = prev_props.get("KICK_KEY") or secrets.token_urlsafe(24)
 
-    data = build_secrets(
+    data, carried = merge_previous(build_secrets(
         client_id=creds.client_id, client_secret=creds.client_secret,
         refresh_token=creds.refresh_token, root_id=root_id, gemini_key=gemini_key or "",
         ntfy_topic=topic, default_title=config.get_default_title(),
-        privacy=config.get_youtube_privacy())
+        privacy=config.get_youtube_privacy()), previous)
     secrets_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if carried:
+        print("이전 설정에서 그대로 옮긴 키: " + ", ".join(carried))
 
     user = args.kaggle_user or "<Kaggle 아이디>"
     (OUT_DIR / "dataset-metadata.json").write_text(json.dumps({

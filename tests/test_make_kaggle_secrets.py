@@ -52,6 +52,23 @@ def test_previous_values_are_read_back(tmp_path):
     assert mks.read_properties(props) == {"KICK_KEY": "abc=def", "NTFY_TOPIC": "hl-1"}
     assert mks.read_properties(tmp_path / "none.txt") == {}
     assert mks.load_previous(tmp_path / "none.json") == {}
+    not_a_dict = tmp_path / "list.json"
+    not_a_dict.write_text("[1, 2]", encoding="utf-8")
+    assert mks.load_previous(not_a_dict) == {}
+
+
+def test_rerun_keeps_hand_added_keys_and_takes_new_tokens():
+    """토큰을 다시 받으려고 재실행해도 손으로 넣은 HL_* 플래그·REVIEW_URL은 남는다(12/2 발견)."""
+    fresh = mks.build_secrets(client_id="cid2", client_secret="cs2", refresh_token="new-rt", root_id="r",
+                              gemini_key="g2", ntfy_topic="hl-x", default_title="팀", privacy="unlisted")
+    previous = {"GOOGLE_REFRESH_TOKEN": "old-rt", "GEMINI_API_KEY": "g1", "NTFY_TOPIC": "hl-x",
+                "HL_CLIPS": "1", "HL_REVIEW": "1", "HL_THEME": "1", "REVIEW_URL": "https://x/exec"}
+    data, carried = mks.merge_previous(fresh, previous)
+    assert carried == ["HL_CLIPS", "HL_REVIEW", "HL_THEME", "REVIEW_URL"]
+    assert data["GOOGLE_REFRESH_TOKEN"] == "new-rt" and data["GEMINI_API_KEY"] == "g2"
+    assert {k: data[k] for k in carried} == {k: previous[k] for k in carried}
+    assert set(data) == set(fresh) | set(carried)
+    assert mks.merge_previous(fresh, {}) == (fresh, [])
 
 
 # ─── 브라우저 동의 받기(authorize) — 빈 연결이 먼저 와도 실제 인증 결과를 기다린다 ──────

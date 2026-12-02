@@ -140,7 +140,7 @@ py -3 tools/make_kaggle_secrets.py --kaggle-user <Kaggle 아이디>
 | 증상 | 할 일 |
 |---|---|
 | 알림이 전혀 안 옴 | Apps Script → **실행(Executions)** 기록 확인. `showStatus` 실행 → Kaggle `hleditor-inbox` 로그 확인 |
-| "Google 인증 만료" 알림 | PC에서 `py -3 tools/make_kaggle_secrets.py` 재실행 → Kaggle `hl-secrets` 데이터셋에 **New Version**으로 `hl_secrets.json` 업로드. ntfy topic은 그대로 유지됩니다 |
+| "Google 인증 만료" 알림 | PC에서 `py -3 tools/make_kaggle_secrets.py` 재실행 → Kaggle `hl-secrets` 데이터셋에 **New Version**으로 `hl_secrets.json` 업로드. ntfy topic과 손으로 넣은 키(`HL_CLIPS`·`HL_REVIEW`·`HL_THEME`·`REVIEW_URL` 등)는 그대로 유지됩니다(실행 끝에 "그대로 옮긴 키"로 이름을 보여 줌) |
 | "Kaggle 자동 실행 중지" 알림 | Kaggle 로그로 원인을 고친 뒤 Apps Script에서 `resetBreaker` 실행 |
 | "처리 실패" 알림 | 알림에 적힌 이유 확인. 원본은 `04_failed`에 있음 → `01_inbox`로 옮기면 재시도 |
 | "다음 파트가 오지 않아…" | 나뉜 파일 중 일부만 올라간 상태로 40분이 지남. 나머지를 올리면 따로 처리되니, 합쳐야 하면 PC 앱으로 처리 |
