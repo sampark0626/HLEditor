@@ -195,6 +195,9 @@ class Publisher:
                          published_clips=[c["idx"] for c in play], published_at=iso(r.now()), error=None)
         self._update_day(date, label, yt_url=yt_url, name=name)
         self._rename_originals(date, label, clips_doc, file_name, warnings)
+        shared = r.shared_original_links(clips_doc.get("originals"), label, warnings)   # BAND 글의 "전체 영상" 줄
+        if shared:
+            self._update_day(date, label, **shared)
         r._record("game", date=date, label=label, files=0, warnings=warnings, yt_url=yt_url)
 
     @staticmethod

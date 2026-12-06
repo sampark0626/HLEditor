@@ -138,6 +138,32 @@ def test_rename_refuses_files_that_are_not_in_the_folder_or_gone():
     assert drive.items[fid]["name"] == "a.mp4"
 
 
+def test_share_opens_done_original_to_anyone_with_the_link():
+    drive, store = make_store()
+    fid = drive.add("2026-12-06-1경기_원본.mp4", store.folder_id("done"))
+    assert store.share(fid, "done") == f"https://drive.google.com/file/d/{fid}/view?usp=sharing"
+    # 링크가 있는 사람만 — 검색에 뜨지 않게(allowFileDiscovery False), 보기만
+    assert drive.perms[fid] == [{"type": "anyone", "role": "reader", "allowFileDiscovery": False}]
+
+
+def test_share_refuses_files_that_are_not_in_the_folder_or_gone():
+    drive, store = make_store()
+    elsewhere = drive.add("a.mp4", store.folder_id("inbox"))
+    trashed = drive.add("t.mp4", store.folder_id("done"), trashed=True)
+    for fid in (elsewhere, trashed, "missing"):
+        with pytest.raises(FileNotFoundError):
+            store.share(fid, "done")
+    assert drive.perms == {}                                         # 아무것도 열지 않았다
+
+
+def test_local_store_share_returns_the_path(tmp_path):
+    store = LocalStore(tmp_path)
+    (tmp_path / "03_done" / "o.mp4").write_bytes(b"v")
+    assert store.share("o.mp4", "done") == str(tmp_path / "03_done" / "o.mp4")
+    with pytest.raises(FileNotFoundError):
+        store.share("none.mp4", "done")
+
+
 def test_state_json_create_update_read():
     drive, store = make_store()
     assert store.read_json("claims.json") is None

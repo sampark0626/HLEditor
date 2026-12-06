@@ -332,7 +332,46 @@ def test_user_retry_from_failed_folder_starts_fresh(h):
     assert h.store.read_json("claims.json")["2026-09-27-1경기_원본.mp4"]["attempts"] == 1
 
 
-def test_old_done_originals_go_to_trash(h):
+def test_done_originals_are_kept_forever_by_default(h):
+    h.add("old.mp4", 1500, folder="done")
+    h.store.write_json("claims.json", {"old.mp4": {"status": "done",
+                                                   "done_at": ir.iso(h.clock.now() - timedelta(days=400))}})
+    h.run()
+    assert h.files("done") == ["old.mp4"]                    # 공유한 "전체 영상" 링크가 끊기지 않게
+
+
+def test_published_game_shares_originals_and_band_text_links_them(h):
+    h.add("p2.mp4", 600, start_min=30)
+    h.add("p1.mp4", 1800, start_min=0)
+    h.run()
+    day = h.store.read_json("day_2026-09-27.json")
+    done = h.root / FOLDERS["done"]
+    assert day["games"][0]["orig_links"] == [str(done / "2026-09-27-1경기_원본1.mp4"),
+                                             str(done / "2026-09-27-1경기_원본2.mp4")]   # 이름을 바꾼 뒤의 파일
+    msg = h.notes[0]["message"]
+    assert (f"· 2026-09-27-1경기\nhttps://youtu.be/1경기\n전체 영상 1/2: {done / '2026-09-27-1경기_원본1.mp4'}\n"
+            f"전체 영상 2/2: {done / '2026-09-27-1경기_원본2.mp4'}\n") in msg
+
+
+def test_sharing_originals_can_be_turned_off(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch, share_originals=False)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert "orig_links" not in h.store.read_json("day_2026-09-27.json")["games"][0]
+    assert "전체 영상" not in h.notes[0]["message"]
+
+
+def test_share_failure_is_a_warning_and_does_not_block_publishing(h, monkeypatch):
+    monkeypatch.setattr(h.store, "share", lambda fid, key: (_ for _ in ()).throw(RuntimeError("권한 없음")))
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    day = h.store.read_json("day_2026-09-27.json")
+    assert day["games"][0]["yt_url"] == "https://youtu.be/1경기" and "orig_links" not in day["games"][0]
+    assert "※ 1경기: 원본 공유 링크를 만들지 못했습니다" in h.notes[0]["message"]
+
+
+def test_old_done_originals_go_to_trash(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch, retention_days=7)        # RETENTION_DAYS를 따로 정했을 때만
     h.add("old.mp4", 1500, folder="done")
     h.add("new.mp4", 1500, folder="done")
     now = h.clock.now()
@@ -842,6 +881,9 @@ def test_settings_from_secrets_and_cli_overrides():
     assert (s.settle_sec, s.wait_next_part_sec, s.min_game_sec, s.once, s.no_vision) == (0, 0, 60, True, True)
     assert s.linger_sec == 120
     assert ir.settings_from({}, ir.parse_args([])).linger_sec == ir.LINGER_SEC          # 기본 20분
+    default = ir.settings_from({}, ir.parse_args([]))
+    assert (default.retention_days, default.share_originals) == (0, True)              # 원본은 계속 보관·링크 공유
+    assert ir.settings_from({"SHARE_ORIGINALS": "0"}, ir.parse_args([])).share_originals is False
     assert ir.settings_from({}, ir.parse_args(["--local-inbox", "x"])).linger_sec == 0  # PC 시험은 안 기다림
     assert ir.settings_from({}, ir.parse_args(["--local-inbox", "x", "--linger-min", "1"])).linger_sec == 60
 

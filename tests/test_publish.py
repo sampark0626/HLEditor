@@ -276,6 +276,22 @@ def test_originals_get_the_final_name_with_the_opponent(tmp_path, monkeypatch, y
     assert f"{GAME}-OO FC_원본1.mp4" in h.store.read_json("claims.json")
 
 
+def test_publish_shares_the_renamed_originals_and_links_them_in_the_band_post(tmp_path, monkeypatch, yt):
+    h = review_harness(tmp_path, monkeypatch)
+    h.add("p1.mp4", 1800, start_min=0)
+    h.add("p2.mp4", 600, start_min=30)
+    h.run()
+    assert "orig_links" not in h.store.read_json(f"day_{D}.json")["games"][0]     # 검토 대기 중엔 아직
+    h.notes.clear()
+    publish_request(h, kind="opponent", opponent="OO FC")
+    h.run()
+    done = h.root / "03_done"
+    links = [str(done / f"{GAME}-OO FC_원본1.mp4"), str(done / f"{GAME}-OO FC_원본2.mp4")]
+    assert h.store.read_json(f"day_{D}.json")["games"][0]["orig_links"] == links   # 최종 이름으로 바꾼 뒤의 파일
+    assert (f"· {GAME}-OO FC\nhttps://youtu.be/VID1\n"
+            f"전체 영상 1/2: {links[0]}\n전체 영상 2/2: {links[1]}\n") in h.notes[0]["message"]
+
+
 def test_scrimmage_name_and_opponent_free_title(tmp_path, monkeypatch, yt):
     h = analyzed(tmp_path, monkeypatch)
     publish_request(h, kind="scrimmage", opponent="OO FC")

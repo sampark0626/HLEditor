@@ -40,6 +40,7 @@ class FakeDrive:
         self.items = {}
         self._ids = (f"id{n}" for n in itertools.count(1))
         self.page_size = page_size
+        self.perms = {}                 # 파일 id → permissions().create로 받은 body 목록
 
     # 시험 준비용 ------------------------------------------------------------
     def add(self, name, parent, *, mime="video/mp4", content=b"", created="2026-09-27T03:00:00.000Z",
@@ -60,6 +61,19 @@ class FakeDrive:
     # Drive v3 흉내 -----------------------------------------------------------
     def files(self):
         return self
+
+    def permissions(self):
+        drive = self
+
+        class _Permissions:
+            def create(self, fileId, body, fields=None):
+                def run():
+                    if fileId not in drive.items:
+                        raise HttpError(SimpleNamespace(status=404, reason="Not Found"), b"not found")
+                    drive.perms.setdefault(fileId, []).append(dict(body))
+                    return {"id": "anyoneWithLink"}
+                return _Req(run)
+        return _Permissions()
 
     @staticmethod
     def _public(f):

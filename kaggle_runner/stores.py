@@ -117,6 +117,13 @@ class LocalStore:
         path.rename(target)
         return RemoteFile(id=new_name, name=new_name, size=f.size, created_utc=f.created_utc, md5=f.md5)
 
+    def share(self, file_id: str, key: str) -> str:
+        """링크 공유를 흉내 낸다 — 로컬 저장소는 파일 경로를 링크로 돌려준다."""
+        path = self._dir(key) / file_id
+        if not path.exists():
+            raise FileNotFoundError(f"로컬 저장소({FOLDERS[key]})에 파일 없음: {file_id}")
+        return str(path)
+
     def trash(self, f: RemoteFile, key: str) -> None:
         trash_dir = self.root / ".trash"
         trash_dir.mkdir(exist_ok=True)
@@ -220,6 +227,25 @@ class DriveStore:
 
     def trash(self, f: RemoteFile, key: str) -> None:
         self._svc.files().update(fileId=f.id, body={"trashed": True}).execute(num_retries=3)
+
+    def share(self, file_id: str, key: str) -> str:
+        """'링크가 있는 모든 사용자 — 뷰어'로 열고 보기 링크를 돌려준다(검색에는 안 나온다). 이미 열려 있어도 된다.
+
+        key 폴더에 없거나(옮겨짐·휴지통) Drive에 없으면 FileNotFoundError — 엉뚱한 파일을 공개하지 않게.
+        """
+        from googleapiclient.errors import HttpError
+        try:
+            meta = self._svc.files().get(fileId=file_id, fields="parents, trashed").execute(num_retries=3)
+        except HttpError as e:
+            if getattr(e.resp, "status", None) == 404:
+                raise FileNotFoundError(f"Drive에 파일 없음: {file_id}") from e
+            raise
+        if meta.get("trashed") or self._ids[key] not in (meta.get("parents") or []):
+            raise FileNotFoundError(f"{FOLDERS[key]}에 파일 없음: {file_id}")
+        self._svc.permissions().create(fileId=file_id, fields="id",
+                                       body={"type": "anyone", "role": "reader", "allowFileDiscovery": False}
+                                       ).execute(num_retries=3)
+        return f"https://drive.google.com/file/d/{file_id}/view?usp=sharing"
 
     def rename(self, f: RemoteFile, key: str, new_name: str) -> RemoteFile:
         """key 폴더 안의 파일 이름을 바꾼다. Drive는 id가 그대로라 이름만 바뀐 RemoteFile을 돌려준다.

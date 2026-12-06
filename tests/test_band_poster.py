@@ -21,6 +21,18 @@ class TestFormatPostContent:
         assert "경기영상.mov" not in content
         assert "경기영상" in content
 
+    def test_original_links_follow_each_game(self):
+        content = bp.format_post_content(
+            [("2026-12-06-1경기", "https://youtu.be/a", ["https://drive/1"]),
+             ("2026-12-06-2경기", "https://youtu.be/b", ["https://drive/2a", "https://drive/2b"]),
+             ("2026-12-06-3경기", "https://youtu.be/c", [])],
+            match_date="2026-12-06",
+        )
+        assert "· 2026-12-06-1경기\nhttps://youtu.be/a\n전체 영상: https://drive/1\n\n" in content
+        assert ("· 2026-12-06-2경기\nhttps://youtu.be/b\n"
+                "전체 영상 1/2: https://drive/2a\n전체 영상 2/2: https://drive/2b\n\n") in content
+        assert "· 2026-12-06-3경기\nhttps://youtu.be/c\n\n" in content     # 원본 링크가 없으면 예전 그대로
+
     def test_invalid_date_string_used_as_is(self):
         content = bp.format_post_content([], match_date="이상한날짜")
         assert "이상한날짜" in content

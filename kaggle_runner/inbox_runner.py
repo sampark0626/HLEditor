@@ -114,7 +114,12 @@ class Settings:
     youtube_privacy: str = "public"
     sensitivity: str = "normal"
     quality: str = "balanced"
-    retention_days: int = 7
+    # 비밀값 RETENTION_DAYS — 03_done 원본 보관 일수. 0(기본)이면 지우지 않는다: 원본을 링크로 공유하므로(2026-12-06 사용자 결정)
+    # 지우면 BAND 글의 "전체 영상" 링크가 끊긴다. 저장공간이 모자라면 일수를 넣는다.
+    retention_days: int = 0
+    # 비밀값 SHARE_ORIGINALS — 게시한 경기의 원본을 "링크가 있는 모든 사용자 — 뷰어"로 열고 BAND 글에 "전체 영상" 줄을 넣는다.
+    # 기본 켬. "0"으로 끈다(이미 연 링크는 그대로 — Drive에서 직접 닫는다).
+    share_originals: bool = True
     wait_next_part_sec: float = grouping.WAIT_NEXT_PART_SEC
     settle_sec: float = grouping.SETTLE_SEC
     linger_sec: float = LINGER_SEC
@@ -183,7 +188,8 @@ def settings_from(secrets: dict, args) -> Settings:
         youtube_privacy=secrets.get("YOUTUBE_PRIVACY") or config.get_youtube_privacy(),
         sensitivity=secrets.get("SENSITIVITY") or "normal",
         quality=secrets.get("QUALITY") or "balanced",
-        retention_days=num("RETENTION_DAYS", 7, int),
+        retention_days=num("RETENTION_DAYS", 0, int),
+        share_originals=secrets.get("SHARE_ORIGINALS") is None or truthy(secrets.get("SHARE_ORIGINALS")),
         wait_next_part_sec=num("WAIT_NEXT_PART_MIN", grouping.WAIT_NEXT_PART_SEC / 60) * 60,
         settle_sec=num("SETTLE_SEC", grouping.SETTLE_SEC),
         linger_sec=num("LINGER_MIN", LINGER_SEC / 60) * 60,
@@ -358,7 +364,7 @@ def band_text(day: dict) -> str:
 
     게시 단계가 최종 이름(상대팀 포함)을 기록에 남기면 그것을, 없으면(분석 때 바로 올린 경기) 날짜-경기번호를 쓴다.
     """
-    links = [(g.get("name") or naming.game_name(day["date"], g["label"]), g["yt_url"])
+    links = [(g.get("name") or naming.game_name(day["date"], g["label"]), g["yt_url"], g.get("orig_links") or [])
              for g in day.get("games", []) if g.get("yt_url")]
     return band_poster.format_post_content(links, match_date=day["date"])
 
@@ -696,10 +702,13 @@ class InboxRunner:
                 self._set_claim(rf, source=source, status="recovered")
 
     def cleanup(self) -> None:
-        """보관 기간이 지난 03_done 원본을 휴지통으로 보내고(영구 삭제 아님) 오래된 기록을 정리한다."""
+        """보관 기간이 지난 03_done 원본을 휴지통으로 보내고(영구 삭제 아님) 오래된 기록을 정리한다.
+
+        보관 일수가 0(기본)이면 원본은 지우지 않는다 — 공유한 "전체 영상" 링크가 끊기지 않게.
+        """
         now = self.now()
         keep = timedelta(days=self.s.retention_days)
-        for rf in self.store.list("done"):
+        for rf in (self.store.list("done") if self.s.retention_days > 0 else []):
             done_at = from_iso(self.claims.get(rf.id, {}).get("done_at")) or rf.created_utc
             if now - done_at >= keep:
                 self.store.trash(rf, "done")
@@ -784,7 +793,8 @@ class InboxRunner:
         match_date = kst_date(group.start_utc or group.files[0].arrived_utc)
         warnings = list(dict.fromkeys(w for w in (quality_warning(p.info) for p in parts) if w))
         if group.timed_out:
-            warnings.append("다음 파트가 오지 않아 도착한 부분만 처리했습니다.")
+            warnings.append(f"다음 파트가 오지 않아 도착한 부분만 처리했습니다 — 30분에서 끝난 파일이라 뒷부분 파일을 "
+                            f"{self.s.wait_next_part_sec / 60:.0f}분 기다렸습니다. 딱 30분 경기였다면 무시하세요.")
         if len(parts) > 1:
             warnings.append(f"나뉜 파일 {len(parts)}개를 한 경기로 합쳤습니다.")
 
@@ -912,6 +922,11 @@ class InboxRunner:
             self._record("yt_fail", **game, error=yt_error, link=link)
         if originals is None:
             originals = self._done(parts, file_name, warnings)
+        if yt_url:                                      # 원본이 03_done으로 옮겨진 뒤에 공유 링크를 기록에 더한다
+            shared = self.shared_original_links(originals, label, warnings)
+            if shared:
+                record.update(shared)
+                self.store.write_json(day_file(match_date), day)
         self.summary["games"].append({"label": label, "date": match_date, "yt_url": yt_url,
                                       "error": yt_error})
 
@@ -1157,6 +1172,27 @@ class InboxRunner:
                     entry = {"file_id": renamed.id, "name": renamed.name}
             originals.append(entry)
         return originals
+
+    def shared_original_links(self, originals: list[dict] | None, label: str, warnings: list[str]) -> dict:
+        """게시한 경기의 원본(03_done)을 링크 공유로 열고 날짜 기록에 넣을 `{"orig_links": [...]}`를 돌려준다.
+
+        BAND 글의 "전체 영상" 줄이 된다. 끄거나(SHARE_ORIGINALS=0) 하나도 못 열면 빈 dict. 원본이 이미 없으면
+        로그만, 그 밖의 실패는 ※ 경고 줄 — 게시 자체는 막지 않는다(인증 오류만 위로).
+        """
+        if not self.s.share_originals or not originals:
+            return {}
+        links = []
+        for entry in originals:
+            try:
+                links.append(self.store.share(entry["file_id"], "done"))
+            except FileNotFoundError:
+                self.log(f"[{label}] 원본이 03_done에 없어 공유하지 않음: {entry.get('name')}")
+            except Exception as e:
+                if is_auth_error(e):
+                    raise
+                self.log(f"[{label}] 원본 공유 실패({entry.get('name')}): {e!r}")
+                warnings.append(f"원본 공유 링크를 만들지 못했습니다({entry.get('name')}) — {str(e)[:120]}")
+        return {"orig_links": links} if links else {}
 
     def _fail(self, files: list[RemoteFile], reason: str) -> None:
         for rf in files:

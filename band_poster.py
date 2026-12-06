@@ -159,7 +159,8 @@ def format_post_content(
 ) -> str:
     """
     YouTube 링크 목록 → BAND 게시글 텍스트 포맷.
-    video_links: [(video_name, youtube_url), ...]
+    video_links: [(video_name, youtube_url), ...] 또는 [(video_name, youtube_url, [원본 링크, ...]), ...]
+      — 원본 링크가 있으면 그 경기 아래에 "전체 영상" 줄을 붙인다(나뉜 파일이면 "전체 영상 1/2"처럼).
     match_date: "2026-06-07" 형식 문자열 (없으면 오늘)
     """
     if match_date:
@@ -172,10 +173,14 @@ def format_post_content(
         date_str = datetime.today().strftime("%Y년 %m월 %d일")
 
     lines = [f"{date_str} 경기 하이라이트 영상입니다.", ""]
-    for name, url in video_links:
+    for name, url, *rest in video_links:
         base = name.rsplit(".", 1)[0]
         lines.append(f"· {base}")
         lines.append(url)
+        originals = list(rest[0]) if rest and rest[0] else []
+        for k, link in enumerate(originals, start=1):
+            label = f"전체 영상 {k}/{len(originals)}" if len(originals) > 1 else "전체 영상"
+            lines.append(f"{label}: {link}")
         lines.append("")
     lines.append("HLEditor 자동 생성")
     return "\n".join(lines)
