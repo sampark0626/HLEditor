@@ -121,9 +121,19 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
       }
       if (url === 'https://ntfy.sh/') return response(200, {id: 'n1'});
       throw new Error('unexpected url ' + url);
-    }},
+    },
+    // Drive 썸네일(reviewThumbs): env.thumbs = {파일 ID: thumbnailLink | 상태 코드(숫자)}
+    fetchAll: (requests) => requests.map((req) => {
+      env.calls.push({url: req.url, opts: req, body: null});
+      const m = req.url.match(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^?]+)\?fields=thumbnailLink$/);
+      if (!m) throw new Error('unexpected url ' + req.url);
+      const v = (env.thumbs || {})[m[1]];
+      if (typeof v === 'number') return response(v, {error: {code: v}});
+      return response(200, v === undefined ? {} : {thumbnailLink: v});
+    })},
     ContentService: {createTextOutput: (text) => ({text})},
     ScriptApp: {
+      getOAuthToken: () => 'oauth-token',
       getProjectTriggers: () => env.triggers.map((t) => ({getHandlerFunction: () => t.fn, __t: t})),
       deleteTrigger: (tr) => { env.triggers.splice(env.triggers.indexOf(tr.__t), 1); },
       newTrigger: (fn) => {
@@ -451,6 +461,7 @@ test('검토 서버 함수는 모두 소유자만 부를 수 있다', () => {
     () => env.ctx.reviewSetGame(D, '1경기', {kind: 'scrimmage'}),
     () => env.ctx.reviewTagClip(D, '1경기', 1, {removed: true}),
     () => env.ctx.reviewPublish(D, ['1경기']), () => env.ctx.reviewRecentOpponents(),
+    () => env.ctx.reviewThumbs(['fid1234567890']),
   ];
   calls.forEach((fn) => assert.throws(fn, /거부됨: 소유자 본인만/));
   assert.strictEqual(env.json(`games_${D}_1경기.json`).status, 'pending');
@@ -480,6 +491,24 @@ test('reviewGetDay: 클립마다 공격/수비·월간 대상을 서버가 계�
   assert.strictEqual(g.clips[0].preview, 'https://drive.google.com/file/d/fid1/preview');
   assert.strictEqual(g.clips[0].shots, 1);
   assert.deepStrictEqual([g.editable, g.publishable], [true, true]);
+});
+
+test('reviewThumbs: Drive 썸네일 주소를 크게(w640) 바꿔 돌려주고, 없거나 못 읽은 클립은 뺀다', () => {
+  const env = makeEnv({now: DEC6_NOON, state: stateOf(gameDoc({}))});
+  const LH = 'https://lh3.googleusercontent.com/drive-storage/abc';
+  env.thumbs = {fidAAAAAAAAAA: LH + '=s220', fidBBBBBBBBBB: LH + '2', fidDDDDDDDDDD: 404, fidEEEEEEEEEE: 'javascript:x'};
+  const out = plain(env.ctx.reviewThumbs([
+    'fidAAAAAAAAAA', 'fidBBBBBBBBBB', 'fidCCCCCCCCCC', 'fidDDDDDDDDDD', 'fidEEEEEEEEEE',
+    'fidAAAAAAAAAA',                  // 같은 ID는 한 번만 묻는다
+    '../etc', "x' or 1=1", 42, null,  // ID 모양이 아니면 묻지 않는다
+  ]));
+  assert.deepStrictEqual(out, {fidAAAAAAAAAA: LH + '=w640', fidBBBBBBBBBB: LH + '2'});
+  const asked = env.calls.map((c) => c.url);
+  assert.strictEqual(asked.length, 5);
+  assert.ok(asked.every((u) => u.startsWith('https://www.googleapis.com/drive/v3/files/fid')));
+  assert.ok(env.calls.every((c) => c.opts.headers.Authorization === 'Bearer oauth-token' && c.opts.muteHttpExceptions));
+  assert.deepStrictEqual(plain(env.ctx.reviewThumbs([])), {});
+  assert.strictEqual(env.calls.length, 5);                       // 빈 목록이면 Drive를 부르지 않는다
 });
 
 test('reviewGetDay: 클립 출처(source)를 보내고, 없는 옛 클립은 db — AI만 잡은 클립은 월간에서 빠진다', () => {

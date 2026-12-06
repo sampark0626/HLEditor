@@ -7,7 +7,7 @@
 <title>HLEditor 검토</title>
 <!--
   HLEditor 경기 검토 페이지 — Apps Script 웹 앱(접근: 나만)으로 배포한다. 설계: MONTHLY_PLAN.md 3-5
-  Code.gs의 서버 함수(reviewList·reviewGetDay·reviewSetGame·reviewTagClip·reviewPublish)만 부른다.
+  Code.gs의 서버 함수(reviewList·reviewGetDay·reviewSetGame·reviewTagClip·reviewPublish·reviewThumbs)만 부른다.
   화면은 서버가 계산해 준 상태(공격/수비·월간 대상 …)를 그대로 그린다 — 규칙은 서버(Code.gs)에만 있다.
   글자는 16px 이상, 누르는 곳은 44px 이상. 저장은 누를 때마다 하고, 실패하면 화면은 그대로(서버 상태)이고 알림을 띄운다.
 -->
@@ -62,6 +62,10 @@
   li.clip .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   li.clip .month { font-size: 14px; color: var(--muted); }
   li.clip .month.in { color: var(--ok); }
+  li.clip .thumb { display: block; width: 100%; padding: 0; border: 0; border-radius: 10px; overflow: hidden;
+                   background: #000; margin: 2px 0 8px; min-height: 0; }
+  li.clip .thumb img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+  li.clip.removed .thumb { opacity: .35; }
   .preview { margin: 8px 0 4px; }
   .preview iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; background: #000; }
   .box { border-radius: 10px; padding: 10px 12px; margin: 10px 0; font-size: 15px; }
@@ -99,7 +103,7 @@
   };
   var app = document.getElementById('app');
   var state = {view: 'list', list: null, date: '', day: null, month: '', monthData: null, open: {}, busy: {},
-               confirm: {}, timer: null, poll: null};
+               confirm: {}, timer: null, poll: null, thumbs: {}};
   var queue = Promise.resolve();
 
   // ── 서버 호출: Promise로 감싸고, 한 번에 하나씩 순서대로 보낸다(연달아 눌러도 서버에서 뒤섞이지 않게) ──
@@ -294,11 +298,29 @@
     var date = state.date;
     return run('reviewGetDay', date).then(function (day) {
       if (state.view !== 'day' || state.date !== date) return;
-      state.day = day; renderDay(); schedulePoll();
+      state.day = day; renderDay(); schedulePoll(); loadThumbs();
     }).catch(function (e) {
       if (quiet) return;
       app.replaceChildren(h('div', {class: 'box err', text: '불러오지 못했습니다: ' + errText(e)}));
     });
+  }
+
+  // ── 클립 썸네일(Drive가 만든 것): 아직 없는 것만 한 번에 받는다. 태깅 저장과 순서가 상관없어 run 대기열을 타지 않는다 ──
+  // state.thumbs[파일 ID] = 주소 | null(받는 중) | false(없음). 주소는 몇 시간짜리라 새로고침 버튼을 누르면 다시 받는다.
+  function loadThumbs() {
+    var ids = [];
+    (state.day ? state.day.games : []).forEach(function (g) {
+      g.clips.forEach(function (c) {
+        if (c.fileId && !(c.fileId in state.thumbs)) { ids.push(c.fileId); state.thumbs[c.fileId] = null; }
+      });
+    });
+    if (!ids.length) return;
+    google.script.run.withSuccessHandler(function (map) {
+      ids.forEach(function (id) { state.thumbs[id] = (map && map[id]) || false; });
+      if (state.view === 'day') renderDay();
+    }).withFailureHandler(function () {
+      ids.forEach(function (id) { state.thumbs[id] = false; });
+    }).reviewThumbs(ids);
   }
   function renderDay() {
     var day = state.day;
@@ -408,14 +430,19 @@
     var ai = c.source === 'ai' ? h('span', {class: 'chip ai', text: 'AI', title: 'AI만 찾은 장면(함성 없음)'})
       : c.source === 'db+ai' ? h('span', {class: 'chip ai', text: 'AI+', title: 'AI가 찾은 전개와 겹치는 함성 장면(시작을 앞당겼을 수 있음)'})
       : null;
+    var toggle = function () { state.open[key] = !open; renderDay(); };
+    var thumb = !open && state.thumbs[c.fileId]
+      ? h('button', {class: 'thumb', 'aria-label': '클립 ' + c.idx + ' 재생', onclick: toggle},
+          h('img', {src: state.thumbs[c.fileId], alt: '', loading: 'lazy', decoding: 'async'}))
+      : null;
     return h('li', {class: 'clip' + (c.removed ? ' removed' : '')},
-      h('button', {class: 'title', 'aria-expanded': open, onclick: function () { state.open[key] = !open; renderDay(); },
+      h('button', {class: 'title', 'aria-expanded': open, onclick: toggle,
         text: '#' + c.idx + ' · ' + (c.shots ? '슈팅 ' + c.shots + '회 · ' : '') + fmtSec(c.dur) +
           (c.peak != null ? ' · 원본 ' + fmtClock(c.peak) : '') +
           (c.end === 'building' ? ' · 건물 쪽' : (c.end === 'tree' ? ' · 나무 쪽' : '')) + (open ? '  ▲' : '  ▼')}),
       open ? h('div', {class: 'preview'},
         h('iframe', {src: c.preview, allow: 'autoplay; fullscreen', allowfullscreen: true, title: '클립 ' + c.idx + ' 미리보기'}),
-        h('a', {href: c.link, rel: 'noopener', text: 'Drive에서 열기 ↗'})) : null,
+        h('a', {href: c.link, rel: 'noopener', text: 'Drive에서 열기 ↗'})) : thumb,
       h('div', {class: 'tags'}, ai, tags, monthly));
   }
 
@@ -479,6 +506,7 @@
 
   document.getElementById('back').addEventListener('click', showList);
   document.getElementById('refresh').addEventListener('click', function () {
+    state.thumbs = {};                     // 썸네일 주소는 몇 시간짜리 — 새로고침 때 다시 받는다
     if (state.view === 'day') loadDay(false); else if (state.view === 'month') loadMonth(false); else showList();
   });
   if (INITIAL && INITIAL.month) openMonth(INITIAL.month);

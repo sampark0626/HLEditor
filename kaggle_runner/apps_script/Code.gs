@@ -916,6 +916,36 @@ function reviewRecentOpponents() {
   return recentOpponents_();
 }
 
+/**
+ * 클립 썸네일 주소 {파일 ID: 주소} — 검토 목록에서 장면을 눌러 보지 않아도 고를 수 있게.
+ * Drive가 영상마다 만들어 두는 썸네일(thumbnailLink)을 크기만 바꿔 돌려준다. 이 주소는 서명된 임시 주소(몇 시간)라
+ * 폰 사파리가 Drive 로그인 쿠키 없이도 <img>로 바로 연다(2026-12-06 확인). Drive가 아직 못 만든 클립은 빠진다.
+ * 한 번에 THUMB_MAX개까지, 파일마다 Drive API를 나란히(fetchAll) 부른다.
+ */
+var DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files/';
+var THUMB_MAX = 200;
+var THUMB_SIZE = 'w640';
+
+function reviewThumbs(fileIds) {
+  assertOwner_();
+  var ids = (fileIds || []).filter(function (id) { return /^[A-Za-z0-9_-]{10,200}$/.test(String(id)); });
+  ids = ids.filter(function (id, i) { return ids.indexOf(id) === i; }).slice(0, THUMB_MAX);
+  if (!ids.length) return {};
+  var headers = {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()};
+  var responses = UrlFetchApp.fetchAll(ids.map(function (id) {
+    return {url: DRIVE_FILES_URL + id + '?fields=thumbnailLink', headers: headers, muteHttpExceptions: true};
+  }));
+  var out = {};
+  responses.forEach(function (res, i) {
+    if (res.getResponseCode() !== 200) return;
+    var link;
+    try { link = JSON.parse(res.getContentText()).thumbnailLink; } catch (e) { return; }
+    if (typeof link !== 'string' || link.indexOf('https://') !== 0) return;
+    out[ids[i]] = /=s\d+$/.test(link) ? link.replace(/=s\d+$/, '=' + THUMB_SIZE) : link;
+  });
+  return out;
+}
+
 // ─── 매일 09:00 ─────────────────────────────────────────────────────────────
 /**
  * 시간 트리거(installDailyTrigger)가 부른다.
