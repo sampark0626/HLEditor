@@ -57,6 +57,7 @@ class Harness:
         self.publish_error = None
         self.build_fail = set()
         self.verdict = lambda c: {"highlight": True, "confidence": 0.9, "type": "goal", "reason": "골"}
+        settings.setdefault("youtube_upscale_height", 0)  # 업스케일은 test_youtube_upscale_*에서 따로 시험한다
         settings.setdefault("field_end", False)         # 클립 파일이 가짜 바이트라 골대 쪽 판별은 따로 시험한다(test_field_end_*)
         self.settings = ir.Settings(gemini_key="k", default_title="한울타리 FC 경기영상", **settings)
         self.notifier = Notifier("hl-topic", post=self._post, log=lambda m: None)
@@ -319,8 +320,8 @@ def test_youtube_upscale_failure_falls_back_to_original_resolution(h, monkeypatc
     assert any("업스케일 실패" in line for line in h.logs)
 
 
-def test_youtube_upscale_is_off_by_default(h, monkeypatch):
-    monkeypatch.setattr(ir.sh, "upscale_for_youtube", lambda *a: pytest.fail("기본은 업스케일하지 않는다"))
+def test_youtube_upscale_zero_turns_it_off(h, monkeypatch):
+    monkeypatch.setattr(ir.sh, "upscale_for_youtube", lambda *a: pytest.fail("0이면 업스케일하지 않는다"))
     h.add("g.mp4", 1500, start_min=0)
     h.run()
     assert len(h.published) == 1
@@ -915,7 +916,8 @@ def test_settings_from_secrets_and_cli_overrides():
     assert (s.default_title, s.youtube_privacy, s.retention_days) == ("우리 팀", "unlisted", 3)
     assert (s.wait_next_part_sec, s.settle_sec, s.linger_sec) == (1800, 60, 300)
     assert (s.sensitivity, s.quality) == ("strict", "high")   # 모르는 값은 기본값으로
-    assert s.youtube_upscale_height == 0                          # 업스케일은 기본 끔
+    assert s.youtube_upscale_height == 1440                       # 업스케일은 기본 켬(1440p)
+    assert ir.settings_from({"YOUTUBE_UPSCALE_HEIGHT": "0"}, ir.parse_args([])).youtube_upscale_height == 0
     assert ir.settings_from({"YOUTUBE_UPSCALE_HEIGHT": "1440"}, ir.parse_args([])).youtube_upscale_height == 1440
     assert ir.settings_from({"YOUTUBE_UPSCALE_HEIGHT": "-5"}, ir.parse_args([])).youtube_upscale_height == 0
     assert ir.settings_from({"QUALITY": "balanced"}, ir.parse_args([])).quality == "balanced"

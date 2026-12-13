@@ -116,10 +116,11 @@ class Settings:
     youtube_privacy: str = "public"
     sensitivity: str = "normal"
     quality: str = sh.DEFAULT_QUALITY   # 비밀값 QUALITY — high(기본, slow+CRF17) / quality / balanced / size
-    # 비밀값 YOUTUBE_UPSCALE_HEIGHT — 0(기본)이면 끔. 1440을 넣으면 YouTube에 올리기 직전 1440p로 키운다(YouTube가 VP9로 처리).
+    # 비밀값 YOUTUBE_UPSCALE_HEIGHT — 기본 1440: YouTube에 올리기 직전 1440p로 키운다(YouTube가 VP9로 처리). "0"이면 끔.
+    # 2026-12-13 사용자 요청으로 기본 켬.
     # 경기 하이라이트는 업로드 전 한 번 더 인코딩(4코어 실측 약 1.2배속, 7분이면 약 6분 추가), 월간은 처음부터 그 규격으로 만든다.
     # Drive에 보관하는 클립·백업은 원본 해상도 그대로다.
-    youtube_upscale_height: int = 0
+    youtube_upscale_height: int = 1440
     # 비밀값 RETENTION_DAYS — 03_done 원본 보관 일수. 0(기본)이면 지우지 않는다: 원본을 링크로 공유하므로(2026-12-06 사용자 결정)
     # 지우면 BAND 글의 "전체 영상" 링크가 끊긴다. 저장공간이 모자라면 일수를 넣는다.
     retention_days: int = 0
@@ -194,7 +195,7 @@ def settings_from(secrets: dict, args) -> Settings:
         youtube_privacy=secrets.get("YOUTUBE_PRIVACY") or config.get_youtube_privacy(),
         sensitivity=secrets.get("SENSITIVITY") or "normal",
         quality=secrets.get("QUALITY") or sh.DEFAULT_QUALITY,
-        youtube_upscale_height=num("YOUTUBE_UPSCALE_HEIGHT", 0, int),
+        youtube_upscale_height=num("YOUTUBE_UPSCALE_HEIGHT", 1440, int),
         retention_days=num("RETENTION_DAYS", 0, int),
         share_originals=secrets.get("SHARE_ORIGINALS") is None or truthy(secrets.get("SHARE_ORIGINALS")),
         wait_next_part_sec=num("WAIT_NEXT_PART_MIN", grouping.WAIT_NEXT_PART_SEC / 60) * 60,

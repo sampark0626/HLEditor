@@ -169,7 +169,7 @@ Drive 앱에서 나오는 순간 처리가 시작됩니다. 일·월에는 5분 
 | `YOUTUBE_PRIVACY` | PC `.env`의 값 | `public` / `unlisted` / `private` |
 | `SENSITIVITY` | `normal` | 후보 검출 민감도: `more` / `normal` / `strict` |
 | `QUALITY` | `high` | 인코딩: `high`(slow·CRF 17, 원본 화질 유지) / `quality`(medium·CRF 20) / `balanced`(fast·CRF 25, 예전 기본) / `size`(fast·CRF 26) |
-| `YOUTUBE_UPSCALE_HEIGHT` | `0`(끔) | `1440`이면 YouTube에 올리기 직전 1440p로 키워 올립니다 — YouTube가 VP9로 처리해 1080p로 봐도 더 선명합니다. 경기당 인코딩이 몇 분 늘어납니다. Drive의 클립·백업은 원래 해상도 |
+| `YOUTUBE_UPSCALE_HEIGHT` | `1440`(켬) | `"0"`이면 끕니다. 켜 두면 YouTube에 올리기 직전 1440p로 키워 올립니다 — YouTube가 VP9로 처리해 1080p로 봐도 더 선명합니다. 경기당 인코딩이 몇 분 늘어납니다. Drive의 클립·백업은 원래 해상도 |
 | `RETENTION_DAYS` | `0` | `03_done` 원본 보관 일수. `0`이면 지우지 않고 계속 보관(공유한 "전체 영상" 링크가 끊기지 않게) |
 | `SHARE_ORIGINALS` | 켜짐 | 게시한 경기의 원본(`03_done`)을 **링크가 있는 사람은 누구나 보기**로 공유하고(검색에는 안 뜸) BAND 글에 `전체 영상: 링크`(나뉜 파일은 `전체 영상 1/2`) 줄을 붙입니다. `"0"`이면 끕니다 |
 | `WAIT_NEXT_PART_MIN` | `40` | 나뉜 파일의 다음 파트를 기다리는 시간(분) |
