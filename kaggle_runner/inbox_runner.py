@@ -399,6 +399,8 @@ PROBLEM_KINDS = ("none", "yt_fail", "fail", "2d_fail", "pub_fail", "retitle_fail
 MONTHLY_KINDS = ("monthly", "monthly_fail")     # 월간 영상 결과 — 알림이 따로 간다
 # 검토 대기 경기가 있으면 같은 분석 단계의 확인할 일(※ 줄)은 검토 알림에 같이 싣는다
 ANALYSIS_NOTE_KINDS = ("none", "fail", "2d_ok", "2d_fail")
+# 검토 대기였던 경기가 같은 실행에서 이렇게 끝나면(게시 단계 결과) "검토 준비" 알림을 보내지 않는다
+SETTLED_KINDS = ("game", "yt_fail", "skip", "pub_fail")
 
 
 def report_notes(events: list[dict]) -> list[str]:
@@ -689,6 +691,21 @@ class InboxRunner:
             return
         rest = [e for e in events if e["kind"] != "pending"]
         pending = [e for e in events if e["kind"] == "pending"]
+        # 같은 실행 안에서 검토·게시까지 끝난 경기는 "검토 준비" 알림에서 뺀다 — 이미 끝났는데 검토 링크가 가면 헷갈린다.
+        # 분석 때 붙은 ※ 줄(원본 화질·나뉜 파일 등)은 게시 결과 쪽으로 옮겨 BAND 글 알림에 남긴다.
+        settled = {}
+        for e in rest:
+            if e["kind"] in SETTLED_KINDS:
+                settled.setdefault((e.get("date"), e.get("label")), e)
+        still = []
+        for e in pending:
+            done = settled.get((e.get("date"), e.get("label")))
+            if done is None:
+                still.append(e)
+                continue
+            done["warnings"] = list(dict.fromkeys([*e.get("warnings", []), *done.get("warnings", [])]))
+            done["files"] = max(done.get("files", 0), e.get("files", 0))
+        pending = still
         if pending:
             carry = [e for e in rest if e["kind"] in ANALYSIS_NOTE_KINDS]
             rest = [e for e in rest if e not in carry]

@@ -651,3 +651,31 @@ def test_publisher_uses_the_runners_clock_for_published_at(tmp_path, monkeypatch
     published = datetime.fromisoformat(games(h)["published_at"])
     assert published >= T0 + timedelta(hours=3) and games(h)["status"] == "published"
     assert json.dumps(games(h), ensure_ascii=False)                          # JSON으로 쓸 수 있는 값만 남았다
+
+
+def test_games_published_in_the_same_run_get_no_stale_review_notification():
+    """분석 → 검토 → 게시가 한 실행 안에서 끝나면 "검토 준비" 알림 없이 BAND 글만 간다(2026-12-13 실측)."""
+    from types import SimpleNamespace
+    sent = []
+    day = {"date": "2026-12-13", "games": [
+        {"label": "1경기", "yt_url": "https://youtu.be/A", "name": "2026-12-13-1경기-상록FC"},
+        {"label": "2경기", "yt_url": None}]}
+    runner = SimpleNamespace(
+        notify=SimpleNamespace(send=lambda title, message, **kw: sent.append((title, message, kw))),
+        s=SimpleNamespace(review_url=REVIEW_URL), _day_for=lambda date, events: day)
+    pending = lambda label, warns: {"kind": "pending", "date": "2026-12-13", "label": label,   # noqa: E731
+                                    "name": f"2026-12-13-{label}", "clips": 40, "files": 1,
+                                    "auto_at": "2026-12-14T09:00:00+09:00", "warnings": warns}
+    events = [pending("1경기", ["원본 녹화 화질이 2.5Mbps로 낮습니다."]), pending("2경기", []),
+              {"kind": "game", "date": "2026-12-13", "label": "1경기", "files": 0, "warnings": [],
+               "yt_url": "https://youtu.be/A"}]
+    ir.InboxRunner._flush_game_events(runner, events)
+    assert [t for t, _, _ in sent] == ["12/13 하이라이트 검토 준비 — 1경기",       # 아직 검토 안 한 2경기만
+                                       "하이라이트 1경기 완료 (영상 1개 처리)"]
+    assert "2026-12-13-1경기 " not in sent[0][1] and "2026-12-13-2경기" in sent[0][1]
+    assert "※ 1경기: 원본 녹화 화질이 2.5Mbps로 낮습니다." in sent[1][1]          # 분석 때 경고는 BAND 글 알림 쪽으로
+    assert "https://youtu.be/A" in sent[1][1]
+
+    sent.clear()
+    ir.InboxRunner._flush_game_events(runner, events[:1] + events[2:])            # 전부 게시됨 → 검토 알림 없음
+    assert len(sent) == 1 and "검토 준비" not in sent[0][0]
