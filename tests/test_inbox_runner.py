@@ -388,8 +388,9 @@ def test_published_game_shares_originals_and_band_text_links_them(h):
     assert day["games"][0]["orig_links"] == [str(done / "2026-09-27-1경기_원본1.mp4"),
                                              str(done / "2026-09-27-1경기_원본2.mp4")]   # 이름을 바꾼 뒤의 파일
     msg = h.notes[0]["message"]
-    assert (f"· 2026-09-27-1경기\nhttps://youtu.be/1경기\n전체 영상 1/2: {done / '2026-09-27-1경기_원본1.mp4'}\n"
-            f"전체 영상 2/2: {done / '2026-09-27-1경기_원본2.mp4'}\n") in msg
+    assert (f"· 2026-09-27-1경기\nhttps://youtu.be/1경기\n\n[전체 영상(원본)]\n"
+            f"· 2026-09-27-1경기 (1/2)\n{done / '2026-09-27-1경기_원본1.mp4'}\n"
+            f"· 2026-09-27-1경기 (2/2)\n{done / '2026-09-27-1경기_원본2.mp4'}\n") in msg
 
 
 def test_sharing_originals_can_be_turned_off(tmp_path, monkeypatch):

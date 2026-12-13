@@ -288,8 +288,8 @@ def test_publish_shares_the_renamed_originals_and_links_them_in_the_band_post(tm
     done = h.root / "03_done"
     links = [str(done / f"{GAME}-OO FC_원본1.mp4"), str(done / f"{GAME}-OO FC_원본2.mp4")]
     assert h.store.read_json(f"day_{D}.json")["games"][0]["orig_links"] == links   # 최종 이름으로 바꾼 뒤의 파일
-    assert (f"· {GAME}-OO FC\nhttps://youtu.be/VID1\n"
-            f"전체 영상 1/2: {links[0]}\n전체 영상 2/2: {links[1]}\n") in h.notes[0]["message"]
+    assert (f"· {GAME}-OO FC\nhttps://youtu.be/VID1\n\n[전체 영상(원본)]\n"
+            f"· {GAME}-OO FC (1/2)\n{links[0]}\n· {GAME}-OO FC (2/2)\n{links[1]}\n") in h.notes[0]["message"]
 
 
 def test_scrimmage_name_and_opponent_free_title(tmp_path, monkeypatch, yt):
