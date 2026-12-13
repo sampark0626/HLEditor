@@ -192,7 +192,7 @@ def _try_auto_upload(jid: str, title: str, privacy: str) -> bool:
 @bp_jobs.route("/api/jobs/build-all", methods=["POST"])
 def api_jobs_build_all():
     body = request.json or {}
-    quality     = body.get("quality", "balanced")
+    quality     = body.get("quality", sh.DEFAULT_QUALITY)
     titles      = body.get("titles", {})      # 워터마크용 베이스 제목
     yt_titles   = body.get("yt_titles", {})   # YouTube 업로드용 전체 제목 (auto_upload 시)
     outputs     = body.get("outputs", {})
@@ -201,7 +201,7 @@ def api_jobs_build_all():
     # 이미 생성된 영상은 다시 만들지 않는다 — 파이프라인 [이어서 진행]이
     # 성공한 빌드를 처음부터 재실행하지 않게 하는 스위치.
     skip_built  = bool(body.get("skip_built", False))
-    qk = sh.QUALITY_PRESETS.get(quality, sh.QUALITY_PRESETS["balanced"])
+    qk = sh.QUALITY_PRESETS.get(quality, sh.QUALITY_PRESETS[sh.DEFAULT_QUALITY])
     privacy = config.get_youtube_privacy()
     id_filter = set(job_ids) if job_ids else None
 

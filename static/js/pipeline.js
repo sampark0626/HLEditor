@@ -142,7 +142,7 @@ async function doOnestop(mode) {
       // 파이프라인이 만들 영상의 품질/제목 설정은 시작 시점 값으로 고정해 둔다 —
       // 재개할 때 사용자가 UI를 바꿨더라도 같은 설정으로 이어지도록.
       opts: {
-        quality: document.getElementById("hl-quality")?.value || "balanced",
+        quality: document.getElementById("hl-quality")?.value || "high",
         conf: parseFloat(document.getElementById("global-conf")?.value) || CONF_AUTO,
       },
     };
@@ -261,7 +261,7 @@ async function _enterStep(step, {resume = false} = {}) {
       await post("/api/jobs/approve-all", {conf, job_ids: jobIds});
 
       const ready = (await _refreshPipeJobs()).filter(j => ["ready", "done"].includes(j.status));
-      const quality = _pipe.opts?.quality || document.getElementById("hl-quality")?.value || "balanced";
+      const quality = _pipe.opts?.quality || document.getElementById("hl-quality")?.value || "high";
       const titles = {}, yt_titles = {}, outputs = {};
       ready.forEach(j => {
         const base = buildData[j.id]?.title || DEFAULT_TITLE;

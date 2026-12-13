@@ -130,7 +130,7 @@
           영상 품질
           <select id="hl-quality" class="sens-sel">
             {% for k, v in qualities.items() %}
-            <option value="{{ k }}" {% if k == 'balanced' %}selected{% endif %}>{{ v.label }}</option>
+            <option value="{{ k }}" {% if k == default_quality %}selected{% endif %}>{{ v.label }}</option>
             {% endfor %}
           </select>
         </label>
@@ -268,7 +268,7 @@
       <label class="hint" style="margin:0;white-space:nowrap">전체 품질
         <select id="quality" style="margin-left:6px">
           {% for k, v in qualities.items() %}
-          <option value="{{ k }}" {{ 'selected' if k=='balanced' else '' }}>{{ v.label }}</option>
+          <option value="{{ k }}" {{ 'selected' if k==default_quality else '' }}>{{ v.label }}</option>
           {% endfor %}
         </select>
       </label>

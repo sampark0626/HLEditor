@@ -86,7 +86,9 @@ LINGER_SEC = 20 * 60              # 인박스가 빈 뒤에도 새 업로드가 
 MAX_RUN_SEC = 10 * 3600           # Kaggle 세션 한도(12시간) 전에 안전하게 멈춘다
 CLAIM_KEEP_DAYS = 60              # 끝난 claims 기록을 이만큼 지나면 정리
 AUTO_PUBLISH_MIN_REVIEW_HOURS = 6  # 자동 게시까지 검토할 시간이 최소 이만큼은 남도록 한다(auto_publish_at)
-QUALITY_MIN_HEIGHT = 1000         # 이보다 낮으면 폰 업로드 중 압축된 것으로 본다(F4)
+# 원본 녹화 화질 경고 기준. Drive 업로드는 손실이 없음을 확인했다(2026-12, 폰 263.3MB = Drive 251MB(MiB 표기), 약 2.8Mbps) —
+# 낮게 나오면 촬영 단계(녹화 설정)의 문제다.
+QUALITY_MIN_HEIGHT = 1000
 QUALITY_MIN_VIDEO_BPS = 4_000_000
 # classify_all_parallel은 후보 하나의 오류를 highlight=False로 삼켜 배치를 살린다. 그래서 전부 실패해도
 # "하이라이트 없음"으로 보인다 — 오류로 끝난 후보의 사유가 이 접두어로 시작한다.
@@ -113,7 +115,11 @@ class Settings:
     default_title: str
     youtube_privacy: str = "public"
     sensitivity: str = "normal"
-    quality: str = "balanced"
+    quality: str = sh.DEFAULT_QUALITY   # 비밀값 QUALITY — high(기본, slow+CRF17) / quality / balanced / size
+    # 비밀값 YOUTUBE_UPSCALE_HEIGHT — 0(기본)이면 끔. 1440을 넣으면 YouTube에 올리기 직전 1440p로 키운다(YouTube가 VP9로 처리).
+    # 경기 하이라이트는 업로드 전 한 번 더 인코딩(4코어 실측 약 1.2배속, 7분이면 약 6분 추가), 월간은 처음부터 그 규격으로 만든다.
+    # Drive에 보관하는 클립·백업은 원본 해상도 그대로다.
+    youtube_upscale_height: int = 0
     # 비밀값 RETENTION_DAYS — 03_done 원본 보관 일수. 0(기본)이면 지우지 않는다: 원본을 링크로 공유하므로(2026-12-06 사용자 결정)
     # 지우면 BAND 글의 "전체 영상" 링크가 끊긴다. 저장공간이 모자라면 일수를 넣는다.
     retention_days: int = 0
@@ -140,7 +146,7 @@ class Settings:
     # 클립 보관 기간(월간 done + 7일, 경기일 + 75일)은 일부러 비밀값으로 열지 않았다 — Apps Script의 "정리 7일 전 알림"이
     # 같은 날짜를 계산해야 하는데 Apps Script는 Kaggle 비밀값을 못 읽는다. retention.py·Code.gs의 상수와 clip_rules.json이 기준.
     monthly_target_min: float = 6.0   # 월간 영상 길이(분) — 이 길이에 닿을 때까지 장면을 고른다
-    monthly_crf: int = 20             # 월간은 전체를 재인코딩한다(경기 하이라이트의 25보다 고화질)
+    monthly_crf: int = sh.ENCODE_CRF  # 월간은 전체를 재인코딩한다(경기 하이라이트와 같은 CRF 17)
     # 비밀값 HL_THEME — 경기 전체를 5분 구간으로 AI(Lite)에 보여 빌드업·패스 조합·호수비·세이브를 찾고, 데시벨 장면은
     # 모두 넣은 뒤 남은 시간을 그 장면으로 weekly_max_min까지 채운다(THEME_PLAN.md). 끄면 예전과 똑같다.
     hl_theme: bool = False
@@ -187,7 +193,8 @@ def settings_from(secrets: dict, args) -> Settings:
         default_title=secrets.get("DEFAULT_TITLE") or config.get_default_title(),
         youtube_privacy=secrets.get("YOUTUBE_PRIVACY") or config.get_youtube_privacy(),
         sensitivity=secrets.get("SENSITIVITY") or "normal",
-        quality=secrets.get("QUALITY") or "balanced",
+        quality=secrets.get("QUALITY") or sh.DEFAULT_QUALITY,
+        youtube_upscale_height=num("YOUTUBE_UPSCALE_HEIGHT", 0, int),
         retention_days=num("RETENTION_DAYS", 0, int),
         share_originals=secrets.get("SHARE_ORIGINALS") is None or truthy(secrets.get("SHARE_ORIGINALS")),
         wait_next_part_sec=num("WAIT_NEXT_PART_MIN", grouping.WAIT_NEXT_PART_SEC / 60) * 60,
@@ -203,7 +210,7 @@ def settings_from(secrets: dict, args) -> Settings:
         review_url=str(secrets.get("REVIEW_URL") or "").strip(),
         field_end=secrets.get("HL_FIELD_END") is None or truthy(secrets.get("HL_FIELD_END")),
         monthly_target_min=num("MONTHLY_TARGET_MIN", 6.0),
-        monthly_crf=num("MONTHLY_CRF", 20, int),
+        monthly_crf=num("MONTHLY_CRF", sh.ENCODE_CRF, int),
         hl_theme=truthy(secrets.get("HL_THEME")) or args.theme,
         theme_model=str(secrets.get("THEME_MODEL") or "").strip() or theme_scan.THEME_MODEL,
         theme_fps=num("THEME_FPS", theme_scan.THEME_FPS),
@@ -228,7 +235,9 @@ def settings_from(secrets: dict, args) -> Settings:
     if s.sensitivity not in sh.SENSITIVITY_PRESETS:
         s.sensitivity = "normal"
     if s.quality not in sh.QUALITY_PRESETS:
-        s.quality = "balanced"
+        s.quality = sh.DEFAULT_QUALITY
+    if s.youtube_upscale_height < 0:
+        s.youtube_upscale_height = 0
     return s
 
 
@@ -295,11 +304,12 @@ def judge_errors(cands: list[dict]) -> list[str]:
 
 
 def quality_warning(info: MediaInfo) -> str | None:
-    hint = "Drive 앱의 '업로드 → 사진 및 동영상'으로 올렸는지 확인하세요."
+    """원본 녹화 화질이 낮으면 알림에 붙일 한 줄. Drive 업로드는 손실이 없으니 촬영(녹화 설정) 쪽을 가리킨다."""
+    hint = "하이라이트는 원본보다 선명해질 수 없으니, 촬영 앱의 녹화 화질(해상도·비트레이트) 설정을 확인하세요."
     if info.height and info.height < QUALITY_MIN_HEIGHT:
-        return f"원본 해상도가 {info.height}p라 폰에서 압축된 것 같습니다. {hint}"
+        return f"원본 녹화 해상도가 {info.height}p로 낮습니다. {hint}"
     if info.video_bps and info.video_bps < QUALITY_MIN_VIDEO_BPS:
-        return f"원본 화질이 {info.video_bps / 1e6:.1f}Mbps로 낮아 압축된 것 같습니다. {hint}"
+        return f"원본 녹화 화질이 {info.video_bps / 1e6:.1f}Mbps로 낮습니다. {hint}"
     return None
 
 
@@ -993,7 +1003,8 @@ class InboxRunner:
             except Exception as e:        # 설명 때문에 게시를 막지 않는다 — 후보 기준 설명(시각이 조금 틀릴 수 있음)으로
                 self.log(f"[{label}] 클립 기록으로 설명을 만들지 못해 후보 기준 설명을 씁니다: {e!r}")
         try:
-            url = yt_up.publish_highlight(str(out_mp4), str(video), cands, approved, title, title,
+            upload_mp4 = self.youtube_file(out_mp4, label)
+            url = yt_up.publish_highlight(str(upload_mp4), str(video), cands, approved, title, title,
                                           privacy=self.s.youtube_privacy,
                                           pre_sec=sh.PRE_SEC, post_sec=sh.POST_SEC, **extra)
             return url, None
@@ -1172,6 +1183,22 @@ class InboxRunner:
                     entry = {"file_id": renamed.id, "name": renamed.name}
             originals.append(entry)
         return originals
+
+    def youtube_file(self, out_mp4, label: str) -> Path:
+        """YouTube에 올릴 파일 — YOUTUBE_UPSCALE_HEIGHT가 있으면 그 높이로 키운 사본(같은 폴더), 없으면 out_mp4 그대로.
+
+        키우다 실패하면 게시를 막지 않고 원래 해상도로 올린다(로그만 남긴다).
+        """
+        out_mp4 = Path(out_mp4)
+        target = self.s.youtube_upscale_height
+        if not target:
+            return out_mp4
+        try:
+            dst = out_mp4.with_name(f"{out_mp4.stem}_{target}p{out_mp4.suffix}")
+            return Path(sh.upscale_for_youtube(out_mp4, dst, target))
+        except Exception as e:
+            self.log(f"[{label}] {target}p 업스케일 실패 — 원래 해상도로 올립니다: {e!r}")
+            return out_mp4
 
     def shared_original_links(self, originals: list[dict] | None, label: str, warnings: list[str]) -> dict:
         """게시한 경기의 원본(03_done)을 링크 공유로 열고 날짜 기록에 넣을 `{"orig_links": [...]}`를 돌려준다.

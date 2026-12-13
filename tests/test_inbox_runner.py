@@ -285,7 +285,45 @@ def test_processing_error_fails_that_game_and_continues(h):
 def test_quality_warning_is_appended(h):
     h.add("g.mp4", 1500, start_min=0, height=720)
     h.run()
-    assert "720p" in h.notes[0]["message"] and "사진 및 동영상" in h.notes[0]["message"]
+    msg = h.notes[0]["message"]
+    assert "원본 녹화 해상도가 720p로 낮습니다" in msg and "녹화 화질" in msg
+    assert "사진 및 동영상" not in msg and "압축" not in msg       # Drive 업로드는 손실이 없다(확인됨) — 촬영 설정을 가리킨다
+
+
+def test_youtube_upscale_uploads_the_upscaled_copy(h, monkeypatch):
+    calls = []
+
+    def fake_upscale(src, dst, target):
+        calls.append((Path(src).name, Path(dst).name, target))
+        Path(dst).write_bytes(b"1440")
+        return str(dst)
+
+    monkeypatch.setattr(ir.sh, "upscale_for_youtube", fake_upscale)
+    h.settings.youtube_upscale_height = 1440
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert calls == [("highlight_2026-09-27_1경기.mp4", "highlight_2026-09-27_1경기_1440p.mp4", 1440)]
+    assert len(h.published) == 1
+
+
+def test_youtube_upscale_failure_falls_back_to_original_resolution(h, monkeypatch):
+    uploaded = []
+    monkeypatch.setattr(ir.sh, "upscale_for_youtube", lambda *a: (_ for _ in ()).throw(RuntimeError("ffmpeg")))
+    orig = h._publish
+    monkeypatch.setattr(ir.yt_up, "publish_highlight",
+                        lambda output, *a, **kw: uploaded.append(Path(output).name) or orig(output, *a, **kw))
+    h.settings.youtube_upscale_height = 1440
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert uploaded == ["highlight_2026-09-27_1경기.mp4"]
+    assert any("업스케일 실패" in line for line in h.logs)
+
+
+def test_youtube_upscale_is_off_by_default(h, monkeypatch):
+    monkeypatch.setattr(ir.sh, "upscale_for_youtube", lambda *a: pytest.fail("기본은 업스케일하지 않는다"))
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert len(h.published) == 1
 
 
 def test_head_part_waits_for_next_part_then_times_out(h):
@@ -457,7 +495,7 @@ def test_clips_and_json_are_stored_when_enabled(tmp_path, monkeypatch):
     assert (h.root / "06_clips" / names[0]).read_bytes() == b"clip0"
     doc = h.store.read_json("clips_2026-09-27_1경기.json")
     assert (doc["date"], doc["label"]) == ("2026-09-27", "1경기") and doc["created_at"]
-    assert doc["encode"] == {"preset": "fast", "crf": 25, "height": 1080}      # 기본 품질 balanced
+    assert doc["encode"] == {"preset": "slow", "crf": 17, "height": 1080}      # 기본 품질 high
     assert doc["originals"] == [{"file_id": ORIGINAL_1, "name": ORIGINAL_1}]
     c1, c2 = doc["clips"]
     assert (c1["idx"], c1["name"], c1["file_id"]) == (1, names[0], names[0])
@@ -616,7 +654,8 @@ def test_clip_cand_keeps_only_what_the_clips_json_needs():
 
 
 def test_encode_info_matches_what_build_output_uses():
-    assert ir._encode_info(ir.sh.QUALITY_PRESETS["quality"]) == {"preset": "medium", "crf": 23, "height": 1080}
+    assert ir._encode_info(ir.sh.QUALITY_PRESETS["quality"]) == {"preset": "medium", "crf": 20, "height": 1080}
+    assert ir._encode_info(ir.sh.QUALITY_PRESETS["balanced"]) == {"preset": "fast", "crf": 25, "height": 1080}
     assert ir._encode_info({}) == {"preset": ir.sh.ENCODE_PRESET, "crf": ir.sh.ENCODE_CRF,
                                    "height": ir.sh.MAX_HEIGHT}
     assert ir._encode_info(ir.sh.QUALITY_PRESETS["copy"])["copy"] is True
@@ -833,7 +872,8 @@ def test_apple_creationdate_used_when_standard_tag_missing():
 def test_quality_warning_thresholds():
     assert ir.quality_warning(ir.MediaInfo(duration=1, height=1080, video_bps=8_000_000)) is None
     assert "720p" in ir.quality_warning(ir.MediaInfo(duration=1, height=720))
-    assert "Mbps" in ir.quality_warning(ir.MediaInfo(duration=1, height=1080, video_bps=2_000_000))
+    msg = ir.quality_warning(ir.MediaInfo(duration=1, height=1080, video_bps=2_800_000))
+    assert msg.startswith("원본 녹화 화질이 2.8Mbps로 낮습니다.") and "녹화 화질" in msg and "Drive" not in msg
 
 
 def test_kst_date_crosses_midnight():
@@ -874,7 +914,11 @@ def test_settings_from_secrets_and_cli_overrides():
     s = ir.settings_from(secrets, ir.parse_args([]))
     assert (s.default_title, s.youtube_privacy, s.retention_days) == ("우리 팀", "unlisted", 3)
     assert (s.wait_next_part_sec, s.settle_sec, s.linger_sec) == (1800, 60, 300)
-    assert (s.sensitivity, s.quality) == ("strict", "balanced")   # 모르는 값은 기본값으로
+    assert (s.sensitivity, s.quality) == ("strict", "high")   # 모르는 값은 기본값으로
+    assert s.youtube_upscale_height == 0                          # 업스케일은 기본 끔
+    assert ir.settings_from({"YOUTUBE_UPSCALE_HEIGHT": "1440"}, ir.parse_args([])).youtube_upscale_height == 1440
+    assert ir.settings_from({"YOUTUBE_UPSCALE_HEIGHT": "-5"}, ir.parse_args([])).youtube_upscale_height == 0
+    assert ir.settings_from({"QUALITY": "balanced"}, ir.parse_args([])).quality == "balanced"
     s = ir.settings_from(secrets, ir.parse_args(["--settle-sec", "0", "--wait-part-min", "0",
                                                   "--min-game-sec", "60", "--once", "--no-vision",
                                                   "--linger-min", "2"]))

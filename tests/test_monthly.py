@@ -332,7 +332,7 @@ def test_every_segment_is_reencoded_to_the_same_spec_and_cards_are_silent(tmp_pa
     for cmd in ff.of("clip"):
         vf = cmd[cmd.index("-vf") + 1]
         assert "scale=1920:1080" in vf and "fps=30000/1001" in vf and "pad=1920:1080" in vf and "format=yuv420p" in vf
-        assert cmd[cmd.index("-crf") + 1] == "18" and cmd[cmd.index("-preset") + 1] == "medium"
+        assert cmd[cmd.index("-crf") + 1] == "18" and cmd[cmd.index("-preset") + 1] == "slow"
         assert cmd[cmd.index("-c:v") + 1] == "libx264" and cmd[cmd.index("-ar") + 1] == "48000"
     assert len(ff.of("clip")) == 8                                         # 함성 1위 반복은 다시 인코딩하지 않는다
     for cmd in ff.of("card"):
@@ -341,6 +341,17 @@ def test_every_segment_is_reencoded_to_the_same_spec_and_cards_are_silent(tmp_pa
         assert "color=c=0x14202b:s=1920x1080:r=30000/1001" in " ".join(cmd) and cmd[cmd.index("-crf") + 1] == "18"
     concat = next(c for c, _ in ff.calls if "concat" in c)
     assert concat[concat.index("-c") + 1] == "copy"                        # 같은 규격으로 만들었으니 복사로 잇는다
+
+
+def test_youtube_upscale_encodes_the_monthly_at_1440p_directly(tmp_path, monkeypatch, ff, yt):
+    h = Harness(tmp_path, monkeypatch, youtube_upscale_height=1440)
+    seed_month(h)
+    h.run()
+    assert ff.of("clip") and ff.of("card")
+    for cmd in ff.of("clip"):                       # 따로 한 번 더 인코딩하지 않고 처음부터 1440p로 만든다
+        assert "scale=2560:1440" in cmd[cmd.index("-vf") + 1]
+    for cmd in ff.of("card"):
+        assert "s=2560x1440" in " ".join(cmd)
 
 
 def test_opponent_names_with_percent_signs_reach_the_card_text_untouched(tmp_path, monkeypatch, ff, yt):

@@ -83,17 +83,25 @@ CONF_MAYBE     = 0.40   # 이 값 이상 ~ AUTO 미만이면 '확인 필요'로 
 SPAWN_RETRIES  = 4      # ffmpeg 프로세스 생성 실패(WinError 5 등) 시 재시도 횟수
 
 # --- 출력 인코딩 (용량/화질 트레이드오프) ---
-# 속도는 preset이, 용량은 CRF가 좌우한다. fast+CRF25가 속도·용량 균형점.
-ENCODE_PRESET  = "fast"    # 압축 속도. veryfast(빠름,큼) ~ slow(느림,작음)
-ENCODE_CRF     = 25        # 화질/용량. 낮을수록 고화질·고용량 (18~28 권장)
-MAX_HEIGHT     = 1080      # 이 높이를 넘으면 다운스케일 (None이면 원본 유지)
+# 속도는 preset이, 용량은 CRF가 좌우한다. 원본(폰 녹화 약 2.8Mbps)이 이미 압축돼 있어
+# 자르기·이어 붙이기에서 한 번 더 잃지 않도록 기본을 slow+CRF17(시각적 무손실에 가까움)로 둔다.
+# 4코어 실측: fast+CRF25보다 인코딩이 약 2.4배 느리고 파일은 약 2배 크다(YouTube가 다시 인코딩하므로 문제 없음).
+ENCODE_PRESET  = "slow"    # 압축 속도. veryfast(빠름,큼) ~ slow(느림,작음)
+ENCODE_CRF     = 17        # 화질/용량. 낮을수록 고화질·고용량 (16~18 고화질, 23~28 용량 우선)
+MAX_HEIGHT     = 1080      # 이 높이를 넘으면 다운스케일 (None이면 원본 유지). 1080p 이하 원본은 해상도 그대로
+# YouTube 업로드 전 업스케일(선택). YouTube는 1440p 이상 업로드에 VP9(더 높은 비트레이트)를 배정해
+# 1080p로 보는 사람도 더 선명해진다. 업로드 직전 한 번 더 인코딩하므로 시간이 든다(4코어 실측 약 1.2배속).
+UPSCALE_PRESET = "medium"  # 업스케일 패스는 YouTube가 다시 인코딩하므로 medium으로 충분(slow와 SSIM 같고 1.6배 빠름)
+UPSCALE_CRF    = 17
 BUILD_CLIP_WORKERS = 3     # 클립별 재인코딩 동시 처리 수 (ffmpeg는 별도 프로세스라 GIL 영향 없음)
 
 # 출력 품질 프리셋 (UI/CLI 선택용). copy=stream-copy(재인코딩 없음, 타이틀 불가)
+DEFAULT_QUALITY = "high"
 QUALITY_PRESETS = {
+    "high":    {"preset": ENCODE_PRESET, "crf": ENCODE_CRF, "label": "고화질(기본)"},
+    "quality": {"preset": "medium", "crf": 20, "label": "화질 우선(빠름)"},
+    "balanced":{"preset": "fast",   "crf": 25, "label": "균형"},
     "size":    {"preset": "fast",   "crf": 26, "label": "용량 우선"},
-    "balanced":{"preset": "fast",   "crf": 25, "label": "균형(기본)"},
-    "quality": {"preset": "medium", "crf": 23, "label": "화질 우선"},
     "copy":    {"copy": True,                  "label": "초고속(무손실 복사·타이틀 없음)"},
 }
 
@@ -720,6 +728,35 @@ class BuildResult(NamedTuple):
     #                windows를 주면 그 구간 그대로("source"·"themes"도 붙어 있다)
 
 
+def upscaled_size(width, height, target_height):
+    """target_height로 키운 (가로, 세로) — 이미 그 이상이거나 target이 없으면 그대로. 가로세로는 짝수(yuv420p)."""
+    if not target_height or not height or height >= target_height:
+        return width, height
+    w = int(round(width * target_height / height / 2)) * 2
+    return w, int(target_height) // 2 * 2
+
+
+def upscale_for_youtube(src, dst, target_height, preset=None, crf=None):
+    """YouTube 업로드용으로 target_height(예: 1440)까지 키운 사본을 만든다 → 올릴 파일 경로.
+
+    원본 높이가 이미 target 이상이거나 target이 없으면 인코딩하지 않고 src를 그대로 돌려준다.
+    소리는 복사한다(다시 인코딩하지 않음). 키운다고 디테일이 생기지는 않지만, YouTube가 1440p 이상에
+    VP9·높은 비트레이트를 배정해 1080p 시청 화질도 좋아진다.
+    """
+    if not target_height:
+        return str(src)
+    out = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+               "stream=height", "-of", "csv=p=0", str(src)])
+    height = int(float((out or "0").strip().splitlines()[0] or 0))
+    if height >= target_height:
+        return str(src)
+    run(["ffmpeg", "-y", "-i", str(src), "-vf", f"scale=-2:{int(target_height)}:flags=lanczos",
+         "-c:v", "libx264", "-preset", preset or UPSCALE_PRESET,
+         "-crf", str(UPSCALE_CRF if crf is None else crf), "-pix_fmt", "yuv420p",
+         "-c:a", "copy", "-movflags", "+faststart", str(dst), "-loglevel", "error"])
+    return str(dst)
+
+
 def build_output(video, segments, out_path, workdir, title=None,
                  preset=None, crf=None, copy_mode=False, max_height=None,
                  on_progress=None, should_cancel=None, pre_sec=None, post_sec=None,
@@ -942,8 +979,8 @@ def main():
     ap.add_argument("--sensitivity", choices=list(SENSITIVITY_PRESETS),
                     default="normal",
                     help="후보 검출 민감도: more(많이)/normal(보통)/strict(엄선)")
-    ap.add_argument("--quality", choices=list(QUALITY_PRESETS), default="balanced",
-                    help="출력 품질: size/balanced/quality/copy")
+    ap.add_argument("--quality", choices=list(QUALITY_PRESETS), default=DEFAULT_QUALITY,
+                    help="출력 품질: high/quality/balanced/size/copy")
     ap.add_argument("--save-json", metavar="PATH", default=None,
                     help="후보/비전 판별 결과를 JSON으로 저장 (재선택용)")
     ap.add_argument("--from-json", metavar="PATH", default=None,

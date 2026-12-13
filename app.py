@@ -69,6 +69,7 @@ def index():
                            default_title=config.get_default_title(),
                            sensitivities=sh.SENSITIVITY_PRESETS,
                            qualities=sh.QUALITY_PRESETS,
+                           default_quality=sh.DEFAULT_QUALITY,
                            yt_auth=yt_auth,
                            yt_has_secrets=yt_has_secrets,
                            band_auth=band_auth,

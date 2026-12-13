@@ -175,11 +175,11 @@ def test_run_cleans_expired_clips_at_start_and_a_failure_does_not_stop_the_run(t
 
 def test_monthly_settings_can_come_from_secrets():
     s = ir.settings_from({}, ir.parse_args([]))
-    assert (s.monthly_target_min, s.monthly_crf) == (6.0, 20)
+    assert (s.monthly_target_min, s.monthly_crf) == (6.0, 17)
     s = ir.settings_from({"MONTHLY_TARGET_MIN": "8", "MONTHLY_CRF": "18"}, ir.parse_args([]))
     assert (s.monthly_target_min, s.monthly_crf) == (8.0, 18)
     s = ir.settings_from({"MONTHLY_CRF": "bogus", "MONTHLY_TARGET_MIN": ""}, ir.parse_args([]))
-    assert (s.monthly_target_min, s.monthly_crf) == (6.0, 20)             # 모르는 값은 기본값으로
+    assert (s.monthly_target_min, s.monthly_crf) == (6.0, 17)             # 모르는 값은 기본값으로
 
 
 def test_retention_periods_are_fixed_and_cannot_be_overridden_by_secrets(tmp_path, monkeypatch):

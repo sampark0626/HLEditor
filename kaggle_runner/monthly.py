@@ -7,7 +7,7 @@ Apps Script(dailyJobs)가 매달 1일 09:00에 `monthly_{YYYY-MM}.json`을 만�
      공격 + 실점 아닌 수비. 태깅 안 된 경기는 대상이 없으므로 저절로 빠진다.
   2. 점수 순으로 경기당 4개·경기일당 8개 이내, 길이 합이 6분에 닿을 때까지 고른 뒤 날짜순으로 늘어놓는다(결정적).
   3. 시작 카드 → 경기마다 [경기일 카드 + 클립들] → "이 달의 함성 1위" 카드 + 그 장면 한 번 더. 전부 같은 규격으로
-     재인코딩(CRF 20, 카드 구간은 무음)한 뒤 이어 붙인다.
+     재인코딩(CRF 17·slow, 카드 구간은 무음. YOUTUBE_UPSCALE_HEIGHT를 주면 그 높이로 키워서)한 뒤 이어 붙인다.
   4. Drive `07_monthly`에 **먼저** 올리고(같은 이름 옛 파일은 휴지통) YouTube에 올린다. YouTube가 실패해도 Drive에
      있으니 done으로 두고 Drive 링크로 알린다(월간은 YouTube에서 다시 받을 수 없어 Drive가 원본이다).
 
@@ -46,7 +46,7 @@ DRYRUN_PREFIX = "https://youtu.be/DRYRUN-"
 TEAM_NAME = "한울타리 FC"
 PER_GAME_MAX = 4                 # 한 경기에서 최대 이만큼
 PER_DAY_MAX = 8                  # 한 경기일(같은 날짜의 모든 경기)에서 최대 이만큼
-PRESET = "medium"
+PRESET = "slow"                  # 경기 하이라이트(sh.ENCODE_PRESET)와 같은 고화질 설정
 START_CARD_SEC = 2.0
 GAME_CARD_SEC = 1.5
 SHOUT_CARD_SEC = 1.5
@@ -363,6 +363,8 @@ class MonthlyBuilder:
         for s in picked:
             raw[s.order] = Path(r.store.download(available[s.clip["file_id"]], work / "raw" / s.clip["name"]))
         width, height, fps = probe_video(raw[picked[0].order])
+        # 1440p 업스케일(선택) — 월간은 어차피 전부 재인코딩하므로 따로 한 번 더 인코딩하지 않고 이 규격으로 바로 만든다
+        width, height = sh.upscaled_size(width, height, r.s.youtube_upscale_height)
         font_ok = self._prepare_font(work, warnings)
 
         segs: list[tuple[Path, str | None]] = []     # (인코딩된 파일, 챕터 이름 — 챕터가 시작하는 구간만)

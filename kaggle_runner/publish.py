@@ -259,7 +259,7 @@ class Publisher:
             r.log(f"[{label}] (dry-run) YouTube 제목: {name}")
             return f"{DRYRUN_PREFIX}{label}", None
         try:
-            return yt_up.upload_video(str(out), name, description, thumbnail_path=thumb,
+            return yt_up.upload_video(str(r.youtube_file(out, label)), name, description, thumbnail_path=thumb,
                                       privacy=r.s.youtube_privacy), None
         except Exception as e:
             r.log(f"[{label}] YouTube 업로드 실패: {e!r}")

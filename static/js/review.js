@@ -355,7 +355,7 @@ async function bulkSaveAndBuild() {
     lastBuildHash  = "";
 
     // 빌드 설정 기본값 준비
-    const quality = document.getElementById("quality")?.value || "balanced";
+    const quality = document.getElementById("quality")?.value || "high";
     const titles = {}, outputs = {};
     allJobs.forEach(j => {
       if (!buildData[j.id]) buildData[j.id] = {
