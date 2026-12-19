@@ -63,6 +63,7 @@ from kaggle_runner.common import (  # noqa: E402
 )
 from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: E402
 from kaggle_runner.notify import Notifier  # noqa: E402
+from kaggle_runner.platform_sync import PlatformSync  # noqa: E402
 from kaggle_runner.publish import Publisher, description_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
@@ -154,6 +155,10 @@ class Settings:
     theme_model: str = theme_scan.THEME_MODEL     # 비밀값 THEME_MODEL
     theme_fps: float = theme_scan.THEME_FPS       # 비밀값 THEME_FPS — 초당 장면 수
     weekly_max_min: float = 7.0       # 비밀값 WEEKLY_MAX_MIN — 주간 하이라이트 최대 길이(분), HL_THEME일 때만 적용
+    # 비밀값 PLATFORM_URL·PLATFORM_KEY — 한울타리 경기 기록 사이트에 하이라이트 링크를 보낸다(platform_sync.py).
+    # 둘 중 하나라도 비면 꺼진다. 보내기 실패로 처리를 멈추지 않는다.
+    platform_url: str = ""
+    platform_key: str = ""
 
 
 def find_secrets_file(root=Path("/kaggle/input")) -> Path | None:
@@ -216,6 +221,8 @@ def settings_from(secrets: dict, args) -> Settings:
         theme_model=str(secrets.get("THEME_MODEL") or "").strip() or theme_scan.THEME_MODEL,
         theme_fps=num("THEME_FPS", theme_scan.THEME_FPS),
         weekly_max_min=num("WEEKLY_MAX_MIN", 7.0),
+        platform_url=str(secrets.get("PLATFORM_URL") or "").strip(),
+        platform_key=str(secrets.get("PLATFORM_KEY") or "").strip(),
     )
     if not s.theme_fps > 0:
         s.theme_fps = theme_scan.THEME_FPS
@@ -571,6 +578,8 @@ class InboxRunner:
         self.sleep = sleep
         self.log = log
         self.claims: dict = store.read_json(CLAIMS_FILE) or {}
+        # 한울타리 경기 기록 사이트에 하이라이트 링크 보내기 — platform_sync.py (비밀값이 없으면 꺼짐)
+        self.platform = PlatformSync(settings.platform_url, settings.platform_key, dry_run=settings.dry_run, log=log)
         self.publisher = Publisher(self)                # 검토 뒤 게시·제목 변경(requests.json) — publish.py
         self.monthly = MonthlyBuilder(self)             # 월간 영상(requests.json) — monthly.py
         self.local: dict[str, LocalPart] = {}
@@ -940,6 +949,7 @@ class InboxRunner:
             day["games"].append(record)
             self.store.write_json(day_file(match_date), day)
             self._record("game", **game, yt_url=yt_url)
+            self.platform.send(match_date, label, yt_url, name)     # 실패해도 계속한다(로그만)
             if self.s.dry_run:   # 로컬 시험: 결과 영상을 05_output에 남겨 직접 확인할 수 있게
                 self.store.upload(out_mp4, "output", naming.highlight_name(file_name))
         else:

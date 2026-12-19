@@ -194,6 +194,7 @@ class Publisher:
         self._transition(date, label, ("running",), status=self._done_status(game), yt_url=yt_url, yt_title=name,
                          published_clips=[c["idx"] for c in play], published_at=iso(r.now()), error=None)
         self._update_day(date, label, yt_url=yt_url, name=name)
+        r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent)   # 한울타리 경기 기록 — 실패해도 계속
         self._rename_originals(date, label, clips_doc, file_name, warnings)
         shared = r.shared_original_links(clips_doc.get("originals"), label, warnings)   # BAND 글의 "전체 영상" 줄
         if shared:
@@ -345,6 +346,8 @@ class Publisher:
                          retitled_at=iso(r.now()), retitle_error=None)
         if yt_url:
             self._update_day(date, label, name=name)
+            # 늦게 태깅한 경기: 사이트에 종류·상대가 비어 있으면 채워지게 한 번 더 보낸다(이미 적힌 값은 사이트가 안 덮는다)
+            r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent)
         clips_doc = r.store.read_json(clips_file(date, label))
         if clips_doc:
             self._rename_originals(date, label, clips_doc, file_name, warnings)

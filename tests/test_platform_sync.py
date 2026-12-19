@@ -1,0 +1,128 @@
+"""한울타리 경기 기록 사이트에 하이라이트 링크 보내기 — kaggle_runner.platform_sync + 러너·게시 단계 연결."""
+
+import json
+
+import requests
+from test_inbox_runner import Harness
+from test_publish import analyzed, games, late_tag, publish_request
+
+from kaggle_runner.platform_sync import ENDPOINT, PlatformSync, label_number
+
+URL = "https://hanultari.example.com"
+
+
+class _Resp:
+    def __init__(self, code):
+        self.status_code = code
+
+
+class Site:
+    """requests.post를 가짜로 — 받은 요청을 모은다."""
+
+    def __init__(self, monkeypatch, code=200, error=None):
+        self.calls, self.code, self.error = [], code, error
+        monkeypatch.setattr(requests, "post", self.post)
+
+    def post(self, url, data=None, headers=None, timeout=None, **kw):
+        if not url.endswith(ENDPOINT):          # ntfy 등 다른 요청은 흘려보낸다
+            return _Resp(200)
+        if self.error:
+            raise self.error
+        self.calls.append({"url": url, "body": json.loads(data.decode("utf-8")), "headers": headers})
+        return _Resp(self.code)
+
+
+def test_label_number():
+    assert label_number("1경기") == 1
+    assert label_number("12경기") == 12
+    assert label_number(3) == 3
+    assert label_number("경기") is None
+
+
+def test_off_without_url_or_key(monkeypatch):
+    site = Site(monkeypatch)
+    assert PlatformSync("", "k").send("2026-12-14", "1경기", "https://youtu.be/a") is None
+    assert PlatformSync(URL, "").send("2026-12-14", "1경기", "https://youtu.be/a") is None
+    assert site.calls == []
+
+
+def test_sends_date_number_url_and_key(monkeypatch):
+    site = Site(monkeypatch)
+    logs = []
+    ps = PlatformSync(URL + "/", "secret-key", log=logs.append)
+    assert ps.send("2026-12-14", "2경기", "https://youtu.be/abc", "2026-12-14-2경기-성수FC",
+                   kind="opponent", opponent="성수FC") is True
+    (call,) = site.calls
+    assert call["url"] == URL + ENDPOINT
+    assert call["headers"]["x-hl-key"] == "secret-key"
+    assert call["body"] == {"date": "2026-12-14", "label": 2, "url": "https://youtu.be/abc",
+                            "title": "2026-12-14-2경기-성수FC", "kind": "opponent", "opponent": "성수FC"}
+    assert not any("secret-key" in m for m in logs)
+
+
+def test_scrimmage_sends_no_opponent_and_untagged_sends_no_kind(monkeypatch):
+    site = Site(monkeypatch)
+    ps = PlatformSync(URL, "k", log=lambda m: None)
+    ps.send("2026-12-14", "1경기", "https://youtu.be/a", kind="scrimmage", opponent="무시")
+    ps.send("2026-12-14", "2경기", "https://youtu.be/b")
+    assert "opponent" not in site.calls[0]["body"] and site.calls[0]["body"]["kind"] == "scrimmage"
+    assert "kind" not in site.calls[1]["body"]
+
+
+def test_failure_is_logged_not_raised(monkeypatch):
+    logs = []
+    Site(monkeypatch, code=503)
+    assert PlatformSync(URL, "k", log=logs.append).send("2026-12-14", "1경기", "https://youtu.be/a") is False
+    Site(monkeypatch, error=requests.ConnectionError("down"))
+    assert PlatformSync(URL, "k", log=logs.append).send("2026-12-14", "1경기", "https://youtu.be/a") is False
+    assert any("HTTP 503" in m for m in logs) and any("ConnectionError" in m for m in logs)
+
+
+def test_dry_run_and_dryrun_urls_send_nothing(monkeypatch):
+    site = Site(monkeypatch)
+    ps = PlatformSync(URL, "k", dry_run=True, log=lambda m: None)
+    assert ps.send("2026-12-14", "1경기", "https://youtu.be/a") is True
+    assert PlatformSync(URL, "k").send("2026-12-14", "1경기", "https://youtu.be/DRYRUN-x") is None
+    assert site.calls == [] and ps.sent[0]["label"] == 1
+
+
+def test_runner_sends_link_after_youtube_upload(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch, platform_url=URL, platform_key="k")
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert [c["body"] for c in site.calls] == [
+        {"date": "2026-09-27", "label": 1, "url": "https://youtu.be/1경기", "title": "2026-09-27-1경기"}]
+
+
+def test_runner_keeps_going_when_site_is_down(tmp_path, monkeypatch):
+    Site(monkeypatch, error=requests.ConnectionError("down"))
+    h = Harness(tmp_path, monkeypatch, platform_url=URL, platform_key="k")
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert h.store.read_json("day_2026-09-27.json")["games"][0]["yt_url"] == "https://youtu.be/1경기"
+    assert h.files("done")                                  # 원본도 평소처럼 03_done으로
+
+
+def test_runner_without_settings_sends_nothing(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch)
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert site.calls == []
+
+
+def test_review_publish_and_late_tag_send_kind_and_opponent(tmp_path, monkeypatch):
+    from test_publish import YT
+    YT(monkeypatch)
+    site = Site(monkeypatch)
+    h = analyzed(tmp_path, monkeypatch, platform_url=URL, platform_key="k")
+    assert site.calls == []                                  # 검토 모드: 분석 단계에선 올리지 않으니 안 보낸다
+    publish_request(h, tag_source="auto")
+    h.run()
+    assert games(h)["status"] == "auto_published"
+    assert site.calls[-1]["body"] == {"date": "2026-09-27", "label": 1, "url": "https://youtu.be/VID1",
+                                      "title": "2026-09-27-1경기"}
+    late_tag(h, kind="opponent", opponent="OO FC")
+    h.run()
+    assert site.calls[-1]["body"]["kind"] == "opponent" and site.calls[-1]["body"]["opponent"] == "OO FC"
