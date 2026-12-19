@@ -431,7 +431,7 @@ XbotGo는 30분마다 파일을 자른다. 녹화 시작 순으로 정렬해, �
 YouTube에 올린 뒤 한울타리 사이트(HanWoolTaRi 저장소)의 `POST /api/matches/video`로 `{date, label(숫자), url, title, kind?, opponent?}`를
 보낸다(헤더 `x-hl-key`). 사이트는 날짜+경기 번호로 경기를 찾아 영상을 붙이고, 없으면 빈 경기를 만든다. 보내는 곳은 세 군데:
 분석 직후 바로 게시(`inbox_runner`), 검토 뒤 게시(`publish._do_publish`), 늦은 태깅 제목 변경(`publish._retitle` — 종류·상대를 채우려고 한 번 더).
-비밀값 `PLATFORM_URL`·`PLATFORM_KEY`가 둘 다 있을 때만 켜지고, **실패해도 처리를 멈추지 않는다**(로그만). 키는 로그에 남기지 않는다.
+비밀값 `PLATFORM_URL`·`PLATFORM_KEY`가 둘 다 있을 때(없으면 Drive `_state/platform.json`의 `url`·`key` — 폰에서도 넣을 수 있게) 켜지고, **실패해도 처리를 멈추지 않는다**(로그만). 키는 로그에 남기지 않는다.
 PC 웹 앱(`routes_auth`)의 수동 업로드는 보내지 않는다 — 그 경기는 사이트에서 링크를 손으로 붙이거나 다음에 연결한다.
 
 ### 검증 상태 (2026-09-26)

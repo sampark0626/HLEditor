@@ -69,6 +69,7 @@ from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
 
 SECRETS_FILENAME = "hl_secrets.json"
+PLATFORM_FILE = "platform.json"          # Drive _state — 한울타리 연동 값(비밀값이 없을 때만 읽는다)
 REQUIRED_SECRETS = ("GEMINI_API_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
                     "GOOGLE_REFRESH_TOKEN", "ROOT_FOLDER_ID", "NTFY_TOPIC")
 GOOGLE_SCOPES = [
@@ -578,8 +579,18 @@ class InboxRunner:
         self.sleep = sleep
         self.log = log
         self.claims: dict = store.read_json(CLAIMS_FILE) or {}
-        # 한울타리 경기 기록 사이트에 하이라이트 링크 보내기 — platform_sync.py (비밀값이 없으면 꺼짐)
-        self.platform = PlatformSync(settings.platform_url, settings.platform_key, dry_run=settings.dry_run, log=log)
+        # 한울타리 경기 기록 사이트에 하이라이트 링크 보내기 — platform_sync.py
+        # 값은 비밀값(PLATFORM_URL·PLATFORM_KEY)이 먼저, 없으면 Drive _state/platform.json({"url","key"}).
+        # Drive 쪽은 폰에서도 넣을 수 있게 둔 길이다(Kaggle 데이터셋은 PC에서 파일을 올려야 한다). 둘 다 없으면 꺼짐.
+        p_url, p_key = settings.platform_url, settings.platform_key
+        if not (p_url and p_key):
+            try:
+                doc = store.read_json(PLATFORM_FILE) or {}
+                p_url = p_url or str(doc.get("url") or "").strip()
+                p_key = p_key or str(doc.get("key") or "").strip()
+            except Exception as e:                      # 못 읽어도 처리는 그대로 — 링크만 안 보낸다
+                log(f"[경기 기록] {PLATFORM_FILE}를 읽지 못해 연동을 끕니다: {type(e).__name__}")
+        self.platform = PlatformSync(p_url, p_key, dry_run=settings.dry_run, log=log)
         self.publisher = Publisher(self)                # 검토 뒤 게시·제목 변경(requests.json) — publish.py
         self.monthly = MonthlyBuilder(self)             # 월간 영상(requests.json) — monthly.py
         self.local: dict[str, LocalPart] = {}

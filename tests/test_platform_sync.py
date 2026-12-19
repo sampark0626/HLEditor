@@ -126,3 +126,34 @@ def test_review_publish_and_late_tag_send_kind_and_opponent(tmp_path, monkeypatc
     late_tag(h, kind="opponent", opponent="OO FC")
     h.run()
     assert site.calls[-1]["body"]["kind"] == "opponent" and site.calls[-1]["body"]["opponent"] == "OO FC"
+
+
+def test_runner_reads_drive_state_file_when_secrets_are_empty(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch)
+    h.store.write_json("platform.json", {"url": URL, "key": "drive-key"})
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    (call,) = site.calls
+    assert call["headers"]["x-hl-key"] == "drive-key" and call["body"]["label"] == 1
+
+
+def test_secrets_win_over_drive_state_file(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch, platform_url=URL, platform_key="secret-key")
+    h.store.write_json("platform.json", {"url": "https://other.example.com", "key": "drive-key"})
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert site.calls[0]["headers"]["x-hl-key"] == "secret-key" and site.calls[0]["url"].startswith(URL)
+
+
+def test_unreadable_drive_state_file_turns_sync_off_but_keeps_running(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch)
+    (h.root / "_state").mkdir(parents=True, exist_ok=True)
+    (h.root / "_state" / "platform.json").write_text("{ 깨진 JSON", encoding="utf-8")
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert site.calls == []
+    assert any("platform.json를 읽지 못해" in m for m in h.logs)
+    assert h.store.read_json("day_2026-09-27.json")["games"][0]["yt_url"] == "https://youtu.be/1경기"
