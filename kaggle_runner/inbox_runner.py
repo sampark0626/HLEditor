@@ -63,7 +63,8 @@ from kaggle_runner.common import (  # noqa: E402
 )
 from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: E402
 from kaggle_runner.notify import Notifier  # noqa: E402
-from kaggle_runner.platform_sync import PlatformSync  # noqa: E402
+from kaggle_runner.platform_sync import DOC_NAME as PLATFORM_DOC  # noqa: E402
+from kaggle_runner.platform_sync import PlatformSync, parse_doc  # noqa: E402
 from kaggle_runner.publish import Publisher, description_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
@@ -582,6 +583,7 @@ class InboxRunner:
         # 한울타리 경기 기록 사이트에 하이라이트 링크 보내기 — platform_sync.py
         # 값은 비밀값(PLATFORM_URL·PLATFORM_KEY)이 먼저, 없으면 Drive _state/platform.json({"url","key"}).
         # Drive 쪽은 폰에서도 넣을 수 있게 둔 길이다(Kaggle 데이터셋은 PC에서 파일을 올려야 한다). 둘 다 없으면 꺼짐.
+        # 그다음은 같은 폴더의 구글 문서 `platform` — 폰 Drive 앱에서 만들어 키만 붙여 넣으면 된다(parse_doc).
         p_url, p_key = settings.platform_url, settings.platform_key
         if not (p_url and p_key):
             try:
@@ -589,7 +591,14 @@ class InboxRunner:
                 p_url = p_url or str(doc.get("url") or "").strip()
                 p_key = p_key or str(doc.get("key") or "").strip()
             except Exception as e:                      # 못 읽어도 처리는 그대로 — 링크만 안 보낸다
-                log(f"[경기 기록] {PLATFORM_FILE}를 읽지 못해 연동을 끕니다: {type(e).__name__}")
+                log(f"[경기 기록] {PLATFORM_FILE}를 읽지 못해 넘어갑니다: {type(e).__name__}")
+        if not (p_url and p_key) and hasattr(store, "read_doc_text"):
+            try:
+                d_url, d_key = parse_doc(store.read_doc_text(PLATFORM_DOC))
+                if d_key:
+                    p_url, p_key = p_url or d_url, p_key or d_key
+            except Exception as e:
+                log(f"[경기 기록] 구글 문서 {PLATFORM_DOC}를 읽지 못해 연동을 끕니다: {type(e).__name__}")
         self.platform = PlatformSync(p_url, p_key, dry_run=settings.dry_run, log=log)
         self.publisher = Publisher(self)                # 검토 뒤 게시·제목 변경(requests.json) — publish.py
         self.monthly = MonthlyBuilder(self)             # 월간 영상(requests.json) — monthly.py

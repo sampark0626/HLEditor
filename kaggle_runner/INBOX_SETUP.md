@@ -183,6 +183,7 @@ Drive 앱에서 나오는 순간 처리가 시작됩니다. 일·월에는 5분 
 | `PLATFORM_URL` | 없음 | 한울타리 경기 기록 사이트 주소(예: `https://hanultari-vote.onrender.com`). YouTube에 올린 뒤 **날짜·경기 번호·링크**를 사이트로 보내 그 경기 기록에 하이라이트를 붙입니다. 태깅한 경기 종류·상대 이름도 같이 보냅니다(사이트에 이미 적힌 값은 안 덮음). 비우면 꺼집니다. 보내기에 실패해도 처리는 계속되고 로그에만 남습니다 — `kaggle_runner/platform_sync.py` |
 | `PLATFORM_KEY` | 없음 | 위 사이트의 Render 환경변수 `HL_KEY`와 **같은 값**. `PLATFORM_URL`과 둘 다 있어야 켜집니다 |
 | (Drive) `_state/platform.json` | 없음 | 위 두 비밀값이 없을 때만 읽습니다: `{"url": "사이트 주소", "key": "HL_KEY 값"}`. Kaggle 데이터셋을 다시 올리지 않고(폰에서도) 연동을 켤 수 있는 길입니다 |
+| (Drive) 구글 문서 `_state/platform` | 없음 | 위 둘이 모두 없을 때 읽습니다. **폰 Drive 앱으로 만들 수 있는 길**: `HLEditor/_state` 폴더에 구글 문서를 만들고 이름을 `platform`으로, 내용에 Render의 `HL_KEY` 값만 붙여 넣습니다(주소는 기본 `https://hanultari-vote.onrender.com`, 다른 주소면 `https://…`를 한 줄 더). 공유하지 않습니다 |
 
 ## 검토 후 게시 (선택 — 폰에서 상대팀·청백전 태깅)
 

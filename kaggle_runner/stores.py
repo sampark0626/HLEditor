@@ -141,6 +141,11 @@ class LocalStore:
         path = self._dir("state") / name
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    def read_doc_text(self, name: str) -> str | None:
+        """Drive의 구글 문서 대신 `_state/{name}.txt`를 읽는다(시험용)."""
+        path = self._dir("state") / f"{name}.txt"
+        return path.read_text(encoding="utf-8") if path.exists() else None
+
 
 # ─── Google Drive 저장소 ────────────────────────────────────────────────────
 def _q(value: str) -> str:
@@ -327,6 +332,23 @@ class DriveStore:
         r = self._session.get(f"{DRIVE_FILES_URL}/{fid}?alt=media", timeout=30)
         r.raise_for_status()
         return r.json()
+
+    def read_doc_text(self, name: str) -> str | None:
+        """`_state`에 있는 구글 문서(이름이 name)의 글을 그대로 읽는다. 없으면 None.
+
+        폰 Drive 앱에서도 만들 수 있게 둔 길이다(JSON 파일은 폰에서 만들기 어렵다).
+        """
+        q = (f"'{_q(self._ids['state'])}' in parents and name = '{_q(name)}' and trashed = false "
+             "and mimeType = 'application/vnd.google-apps.document'")
+        res = self._svc.files().list(q=q, fields="files(id)", pageSize=1).execute(num_retries=3)
+        files = res.get("files", [])
+        if not files:
+            return None
+        r = self._session.get(f"{DRIVE_FILES_URL}/{files[0]['id']}/export",
+                              params={"mimeType": "text/plain"}, timeout=30)
+        r.raise_for_status()
+        r.encoding = "utf-8"
+        return r.text
 
     def write_json(self, name: str, data: dict) -> None:
         from googleapiclient.http import MediaIoBaseUpload

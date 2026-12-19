@@ -157,3 +157,95 @@ def test_unreadable_drive_state_file_turns_sync_off_but_keeps_running(tmp_path, 
     assert site.calls == []
     assert any("platform.json를 읽지 못해" in m for m in h.logs)
     assert h.store.read_json("day_2026-09-27.json")["games"][0]["yt_url"] == "https://youtu.be/1경기"
+
+
+# ─── 구글 문서 `platform` (폰 Drive 앱에서 만든다) ─────────────────────────────
+from kaggle_runner.platform_sync import DEFAULT_URL, parse_doc  # noqa: E402
+
+KEY = "abcDEF123_-xyzXYZ7890abcdef"
+
+
+def test_parse_doc_key_only_uses_default_url():
+    assert parse_doc(KEY) == (DEFAULT_URL, KEY)
+    assert parse_doc(f"\ufeff  {KEY}\n\n") == (DEFAULT_URL, KEY)
+
+
+def test_parse_doc_accepts_labels_quotes_and_an_address():
+    assert parse_doc(f"PLATFORM_URL=https://x.example.com/\nPLATFORM_KEY={KEY}") == ("https://x.example.com", KEY)
+    assert parse_doc(f'{{"url": "https://x.example.com", "key": "{KEY}"}}') == ("https://x.example.com", KEY)
+    assert parse_doc(f"key: {KEY}") == (DEFAULT_URL, KEY)
+
+
+def test_parse_doc_without_a_key_is_empty():
+    assert parse_doc("") == ("", "")
+    assert parse_doc(None) == ("", "")
+    assert parse_doc("https://x.example.com 짧은값") == ("", "")
+
+
+def test_runner_reads_google_doc_when_nothing_else_is_set(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch)
+    (h.root / "_state").mkdir(parents=True, exist_ok=True)
+    (h.root / "_state" / "platform.txt").write_text(KEY + "\n", encoding="utf-8")
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    (call,) = site.calls
+    assert call["url"] == DEFAULT_URL + ENDPOINT and call["headers"]["x-hl-key"] == KEY
+
+
+def test_json_file_wins_over_google_doc(tmp_path, monkeypatch):
+    site = Site(monkeypatch)
+    h = Harness(tmp_path, monkeypatch)
+    h.store.write_json("platform.json", {"url": URL, "key": "drive-key"})
+    (h.root / "_state" / "platform.txt").write_text(KEY, encoding="utf-8")
+    h.add("g.mp4", 1500, start_min=0)
+    h.run()
+    assert site.calls[0]["headers"]["x-hl-key"] == "drive-key"
+
+
+def test_drive_store_reads_google_doc_as_plain_text():
+    from kaggle_runner.stores import DriveStore
+
+    class Req:
+        def __init__(self, out):
+            self.out = out
+
+        def execute(self, num_retries=0):
+            return self.out
+
+    class Files:
+        def __init__(self):
+            self.q = None
+
+        def list(self, q, fields, pageSize):
+            self.q = q
+            return Req({"files": [{"id": "DOC1"}]} if "platform" in q else {"files": []})
+
+    class Svc:
+        def __init__(self):
+            self.f = Files()
+
+        def files(self):
+            return self.f
+
+    class Resp:
+        status_code, encoding = 200, None
+        text = KEY
+
+        def raise_for_status(self):
+            pass
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, params=None, timeout=None):
+            self.calls.append((url, params))
+            return Resp()
+
+    store = DriveStore.__new__(DriveStore)
+    store._svc, store._session, store._ids = Svc(), Session(), {"state": "STATE"}
+    assert store.read_doc_text("platform") == KEY
+    assert "application/vnd.google-apps.document" in store._svc.f.q and "'STATE' in parents" in store._svc.f.q
+    assert store._session.calls == [("https://www.googleapis.com/drive/v3/files/DOC1/export", {"mimeType": "text/plain"})]
+    assert store.read_doc_text("other") is None

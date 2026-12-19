@@ -18,7 +18,36 @@ import json
 import re
 
 ENDPOINT = "/api/matches/video"
+DEFAULT_URL = "https://hanultari-vote.onrender.com"     # 구글 문서에 주소를 안 적으면 이 주소
+DOC_NAME = "platform"                                   # Drive _state의 구글 문서 이름
 TIMEOUT_SEC = 60
+
+
+def parse_doc(text: str | None) -> tuple[str, str]:
+    """구글 문서의 글에서 (주소, 키)를 꺼낸다. 폰에서 대충 붙여 넣어도 읽히게 너그럽게 본다.
+
+    - `https://`로 시작하는 단어가 있으면 그게 주소, 없으면 DEFAULT_URL
+    - 그 밖에 16자 이상인 단어 하나가 키 (`key:`·`PLATFORM_KEY=` 같은 앞말, 따옴표·쉼표는 떼어 낸다)
+    키를 못 찾으면 ("", "").
+    """
+    if not text:
+        return "", ""
+    url, key = "", ""
+    for raw in re.split(r"[\s,]+", text.replace("\ufeff", "")):
+        word = raw.strip().strip("\"'{}")
+        for prefix in ("PLATFORM_KEY", "PLATFORM_URL", "HL_KEY", "key", "url", "KEY", "URL"):
+            for sep in (":", "="):
+                if word.startswith(prefix + sep):
+                    word = word[len(prefix) + 1:].strip().strip("\"'")
+        if not word:
+            continue
+        if word.startswith("https://"):
+            url = url or word.rstrip("/")
+        elif len(word) >= 16 and re.fullmatch(r"[A-Za-z0-9_\-]+", word):
+            key = key or word
+    if not key:
+        return "", ""
+    return url or DEFAULT_URL, key
 
 
 def label_number(label: str | int | None) -> int | None:
