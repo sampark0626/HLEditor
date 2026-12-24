@@ -428,10 +428,12 @@ XbotGo는 30분마다 파일을 자른다. 녹화 시작 순으로 정렬해, �
   웹 앱의 `jobs._process`는 진행률·취소 때문에 여전히 순차 실행이다.
 
 ### 한울타리 경기 기록 연동 (`kaggle_runner/platform_sync.py`, 2026-12-19)
-YouTube에 올린 뒤 한울타리 사이트(HanWoolTaRi 저장소)의 `POST /api/matches/video`로 `{date, label(숫자), url, title, kind?, opponent?}`를
+YouTube에 올린 뒤 한울타리 사이트(HanWoolTaRi 저장소)의 `POST /api/matches/video`로 `{date, label(숫자), url, title, drive?, kind?, opponent?}`를
 보낸다(헤더 `x-hl-key`). 사이트는 날짜+경기 번호로 경기를 찾아 영상을 붙이고, 없으면 빈 경기를 만든다. 보내는 곳은 세 군데:
 분석 직후 바로 게시(`inbox_runner`), 검토 뒤 게시(`publish._do_publish`), 늦은 태깅 제목 변경(`publish._retitle` — 종류·상대를 채우려고 한 번 더).
-비밀값 `PLATFORM_URL`·`PLATFORM_KEY`가 둘 다 있을 때(없으면 Drive `_state/platform.json`의 `url`·`key`, 그것도 없으면 같은 폴더의 구글 문서 `platform` — 키만 붙여 넣으면 됨, `platform_sync.parse_doc`) 켜지고, **실패해도 처리를 멈추지 않는다**(로그만). 키는 로그에 남기지 않는다.
+비밀값 `PLATFORM_URL`·`PLATFORM_KEY`가 둘 다 있을 때(없으면 Drive `_state/platform.json`의 `url`·`key`, 그것도 없으면 같은 폴더의 구글 문서 `platform` — 키만 붙여 넣으면 됨, `platform_sync.parse_doc`) 켜지고, **실패해도 처리를 멈추지 않는다**. 키는 로그에 남기지 않는다.
+`drive`는 공유한 원본 링크(`orig_links`의 첫 Drive 주소)라 원본 공유가 끝난 뒤에 보낸다. 못 보낸 것은 `_state/platform_queue.json`에 남아
+실행 시작·끝에 다시 보내고(`PlatformSync.flush`), 이번에 게시한 경기를 끝내 못 보냈으면 `site_fail` 알림 줄이 붙는다(2026-12-24).
 PC 웹 앱(`routes_auth`)의 수동 업로드는 보내지 않는다 — 그 경기는 사이트에서 링크를 손으로 붙이거나 다음에 연결한다.
 
 ### 검증 상태 (2026-09-26)

@@ -64,7 +64,7 @@ from kaggle_runner.common import (  # noqa: E402
 from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: E402
 from kaggle_runner.notify import Notifier  # noqa: E402
 from kaggle_runner.platform_sync import DOC_NAME as PLATFORM_DOC  # noqa: E402
-from kaggle_runner.platform_sync import PlatformSync, parse_doc  # noqa: E402
+from kaggle_runner.platform_sync import PlatformSync, first_drive_link, parse_doc  # noqa: E402
 from kaggle_runner.publish import Publisher, description_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
@@ -404,7 +404,7 @@ def auto_publish_at(match_date: str, now: datetime) -> str:
 
 # 한 번의 실행 결과를 알림으로 모으는 이벤트 종류(build_report·build_review_report가 읽는다)
 GAME_KINDS = ("game", "none", "yt_fail")        # 경기 하나를 처리한 결과
-PROBLEM_KINDS = ("none", "yt_fail", "fail", "2d_fail", "pub_fail", "retitle_fail")
+PROBLEM_KINDS = ("none", "yt_fail", "fail", "2d_fail", "pub_fail", "retitle_fail", "site_fail")
 MONTHLY_KINDS = ("monthly", "monthly_fail")     # 월간 영상 결과 — 알림이 따로 간다
 # 검토 대기 경기가 있으면 같은 분석 단계의 확인할 일(※ 줄)은 검토 알림에 같이 싣는다
 ANALYSIS_NOTE_KINDS = ("none", "fail", "2d_ok", "2d_fail")
@@ -434,6 +434,9 @@ def report_notes(events: list[dict]) -> list[str]:
             notes.append(f"※ {label}: 모든 장면이 '잘못 잡힘'으로 표시돼 YouTube에 올리지 않았습니다.")
         elif kind == "retitle_fail":
             notes.append(f"※ {label}: YouTube 제목을 바꾸지 못했습니다 — {e['reason']}")
+        elif kind == "site_fail":
+            notes.append(f"※ {label}: 한울타리 경기 기록에 링크를 붙이지 못했습니다 — {e['reason']}. "
+                         "YouTube 게시는 끝났고, 다음 실행 때 다시 보냅니다.")
         elif kind == "2d_ok":
             notes.append(f"※ {label}: 2D 영상을 Drive HLEditor/05_output에 올렸습니다: {e['link']}")
         elif kind == "2d_fail":
@@ -599,7 +602,7 @@ class InboxRunner:
                     p_url, p_key = p_url or d_url, p_key or d_key
             except Exception as e:
                 log(f"[경기 기록] 구글 문서 {PLATFORM_DOC}를 읽지 못해 연동을 끕니다: {type(e).__name__}")
-        self.platform = PlatformSync(p_url, p_key, dry_run=settings.dry_run, log=log)
+        self.platform = PlatformSync(p_url, p_key, dry_run=settings.dry_run, log=log, store=store)
         self.publisher = Publisher(self)                # 검토 뒤 게시·제목 변경(requests.json) — publish.py
         self.monthly = MonthlyBuilder(self)             # 월간 영상(requests.json) — monthly.py
         self.local: dict[str, LocalPart] = {}
@@ -641,6 +644,7 @@ class InboxRunner:
     def run(self) -> dict:
         self.recover_processing()
         self.cleanup()
+        self.platform.flush()     # 지난 실행에서 경기 기록 사이트로 못 보낸 링크
         self.process_requests()   # 게시 요청은 빨리 나가야 하므로 인박스보다 먼저
         deadline = self.now() + timedelta(seconds=MAX_RUN_SEC)
         while True:
@@ -664,6 +668,10 @@ class InboxRunner:
             self.process_requests()
             self.sleep(POLL_SEC)
         self.process_requests(monthly=True)   # 인박스를 다 처리한 뒤: 그동안 들어온 게시 요청 + 월간 영상(오래 걸린다)
+        for item in self.platform.flush():      # 한 번 더 보내 보고, 이번에 게시한 경기가 아직 안 갔으면 알림에 싣는다
+            body = item["body"]
+            if (body["date"], body["label"]) in self.platform.fresh:
+                self._record("site_fail", date=body["date"], label=f"{body['label']}경기", reason=item["error"])
         self.flush_report()
         self.summary["finished_at"] = iso(self.now())
         return self.summary
@@ -969,7 +977,6 @@ class InboxRunner:
             day["games"].append(record)
             self.store.write_json(day_file(match_date), day)
             self._record("game", **game, yt_url=yt_url)
-            self.platform.send(match_date, label, yt_url, name)     # 실패해도 계속한다(로그만)
             if self.s.dry_run:   # 로컬 시험: 결과 영상을 05_output에 남겨 직접 확인할 수 있게
                 self.store.upload(out_mp4, "output", naming.highlight_name(file_name))
         else:
@@ -978,13 +985,16 @@ class InboxRunner:
             day["games"].append(record)
             self.store.write_json(day_file(match_date), day)
             self._record("yt_fail", **game, error=yt_error, link=link)
-        if originals is None:
-            originals = self._done(parts, file_name, warnings)
-        if yt_url:                                      # 원본이 03_done으로 옮겨진 뒤에 공유 링크를 기록에 더한다
-            shared = self.shared_original_links(originals, label, warnings)
-            if shared:
-                record.update(shared)
-                self.store.write_json(day_file(match_date), day)
+        try:
+            if originals is None:
+                originals = self._done(parts, file_name, warnings)
+            if yt_url:                                  # 원본이 03_done으로 옮겨진 뒤에 공유 링크를 기록에 더한다
+                shared = self.shared_original_links(originals, label, warnings)
+                if shared:
+                    record.update(shared)
+                    self.store.write_json(day_file(match_date), day)
+        finally:        # 한울타리 경기 기록 — 원본 링크까지 담으려고 공유 뒤에 보낸다. 원본 처리가 죽어도 보낸다
+            self.platform.send(match_date, label, yt_url, name, drive=first_drive_link(record.get("orig_links")))
         self.summary["games"].append({"label": label, "date": match_date, "yt_url": yt_url,
                                       "error": yt_error})
 

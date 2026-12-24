@@ -30,6 +30,7 @@ from kaggle_runner.common import (
     is_auth_error,
     iso,
 )
+from kaggle_runner.platform_sync import first_drive_link
 from kaggle_runner.stores import RemoteFile
 
 MAX_ATTEMPTS = 3                              # 게시를 이만큼 시도하다 죽으면 자동으로는 더 하지 않는다
@@ -132,7 +133,7 @@ class Publisher:
         self.r.store.write_json(name, game)
         return game
 
-    def _update_day(self, date: str, label: str, **fields) -> None:
+    def _update_day(self, date: str, label: str, **fields) -> dict:
         r = self.r
         day = r.store.read_json(day_file(date)) or {"date": date, "games": []}
         record = next((g for g in day["games"] if g.get("label") == label), None)
@@ -141,6 +142,7 @@ class Publisher:
             day["games"].append(record)
         record.update(fields)
         r.store.write_json(day_file(date), day)
+        return record
 
     # 게시 ------------------------------------------------------------------
     def _publish_game(self, date: str, label: str) -> bool:
@@ -194,11 +196,15 @@ class Publisher:
         self._transition(date, label, ("running",), status=self._done_status(game), yt_url=yt_url, yt_title=name,
                          published_clips=[c["idx"] for c in play], published_at=iso(r.now()), error=None)
         self._update_day(date, label, yt_url=yt_url, name=name)
-        r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent)   # 한울타리 경기 기록 — 실패해도 계속
-        self._rename_originals(date, label, clips_doc, file_name, warnings)
-        shared = r.shared_original_links(clips_doc.get("originals"), label, warnings)   # BAND 글의 "전체 영상" 줄
-        if shared:
-            self._update_day(date, label, **shared)
+        shared: dict = {}
+        try:
+            self._rename_originals(date, label, clips_doc, file_name, warnings)
+            shared = r.shared_original_links(clips_doc.get("originals"), label, warnings)   # BAND 글의 "전체 영상" 줄
+            if shared:
+                self._update_day(date, label, **shared)
+        finally:            # 한울타리 경기 기록 — 원본 링크까지 담으려고 공유 뒤에 보낸다. 원본 처리가 죽어도 보낸다
+            r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent,
+                            drive=first_drive_link(shared.get("orig_links")))
         r._record("game", date=date, label=label, files=0, warnings=warnings, yt_url=yt_url)
 
     @staticmethod
@@ -345,9 +351,10 @@ class Publisher:
         self._transition(date, label, DONE_STATES, yt_title=name if yt_url else game.get("yt_title"),
                          retitled_at=iso(r.now()), retitle_error=None)
         if yt_url:
-            self._update_day(date, label, name=name)
+            record = self._update_day(date, label, name=name)
             # 늦게 태깅한 경기: 사이트에 종류·상대가 비어 있으면 채워지게 한 번 더 보낸다(이미 적힌 값은 사이트가 안 덮는다)
-            r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent)
+            r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent,
+                            drive=first_drive_link(record.get("orig_links")))
         clips_doc = r.store.read_json(clips_file(date, label))
         if clips_doc:
             self._rename_originals(date, label, clips_doc, file_name, warnings)

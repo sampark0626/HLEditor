@@ -41,6 +41,7 @@ Although the Google Drive permission technically covers the user's whole Drive, 
 - **Kaggle** (automated mode): Runs the processing in the user's own private notebook. See [Kaggle Privacy Policy](https://www.kaggle.com/privacy).
 - **ntfy.sh** (automated mode): Delivers push notifications to the user's phone. A notification contains only the game label, YouTube links and the BAND post text — no video or personal data.
 - **BAND API**: Used solely to post YouTube video links to the user's designated BAND group.
+- **Club website** (automated mode, optional): If the user configures it, the match date, game number, title, match type, opponent team name, YouTube link and shared Google Drive link of a published highlight are sent to the user's own club website. No video file or personal data is sent.
 
 ### BAND API Usage
 This application uses the following BAND API endpoints:
@@ -93,6 +94,7 @@ Google Drive 권한은 기술적으로 Drive 전체에 해당하지만, 이 애�
 - **Kaggle** (자동 처리): 사용자 본인의 비공개 노트북에서 처리를 실행합니다. [Kaggle 개인정보처리방침](https://www.kaggle.com/privacy) 참조.
 - **ntfy.sh** (자동 처리): 사용자 폰으로 알림을 보냅니다. 알림에는 경기 번호, YouTube 링크, BAND 게시 문구만 담기며 영상이나 개인정보는 포함되지 않습니다.
 - **BAND API**: 지정된 BAND 그룹에 YouTube 영상 링크를 게시하는 용도로만 사용합니다.
+- **동호회 사이트** (자동 처리, 선택): 사용자가 설정한 경우에만, 게시한 하이라이트의 경기 날짜·번호·제목·경기 종류·상대팀 이름·YouTube 링크·공유한 Google Drive 링크를 사용자의 동호회 사이트로 보냅니다. 영상 파일이나 개인정보는 보내지 않습니다.
 
 ### BAND API 사용 범위
 본 애플리케이션이 사용하는 BAND API 엔드포인트:
