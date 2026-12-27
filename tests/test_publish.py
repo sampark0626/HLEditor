@@ -608,6 +608,16 @@ def test_description_counts_ai_only_clips_between_shots():
                      "0:35 슈팅 #2  (원본 6:40)"]                  # 20 + 15(AI 클립) + 0
 
 
+def test_scenes_match_the_description_and_double_cheers_become_one():
+    clips = [
+        {"idx": 1, "src_start": 85.0, "dur": 20.0, "cands": [{"peak": 100.0, "type": "shot"}, {"peak": 105.6, "type": "goal"}]},
+        {"idx": 2, "src_start": 297.0, "dur": 15.0, "cands": [{"peak": 305.0, "type": "attack"}]},
+        {"idx": 3, "src_start": 392.0, "dur": 33.0, "cands": [{"peak": 400.0, "type": "save"}, {"peak": 420.0, "type": "goal"}]},
+    ]
+    assert pub.scenes_from_clips(clips, 8.0) == [
+        {"id": 100, "t": 7, "ai": "goal"}, {"id": 400, "t": 35, "ai": "save"}, {"id": 420, "t": 55, "ai": "goal"}]
+
+
 def test_description_without_shots_has_no_shot_list():
     text = pub.description_from_clips("x", [{"idx": 1, "src_start": 0, "dur": 13, "cands": [{"peak": 5, "type": "other"}]}], 8.0)
     assert "슈팅 장면" not in text and text.startswith("축구 하이라이트 — x")

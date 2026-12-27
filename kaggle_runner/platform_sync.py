@@ -19,6 +19,7 @@ import json
 import re
 
 ENDPOINT = "/api/matches/video"
+FLOW_ENDPOINT = "/api/matches/flow"                     # 하이라이트 처리 상태 화면의 「확인할 일」
 DEFAULT_URL = "https://hanultari-vote.onrender.com"     # 구글 문서에 주소를 안 적으면 이 주소
 DOC_NAME = "platform"                                   # Drive _state의 구글 문서 이름
 TIMEOUT_SEC = 60
@@ -88,7 +89,8 @@ class PlatformSync:
         return bool(self.url and self.key)
 
     def send(self, date: str, label, yt_url: str | None, title: str | None = None, *,
-             kind: str | None = None, opponent: str | None = None, drives: list[str] | None = None) -> bool | None:
+             kind: str | None = None, opponent: str | None = None, drives: list[str] | None = None,
+             scenes: list[dict] | None = None) -> bool | None:
         """보냈으면 True, 실패면 False, 꺼져 있거나 보낼 것이 없으면 None."""
         if not self.enabled or not yt_url or yt_url.startswith("https://youtu.be/DRYRUN-"):
             return None
@@ -107,6 +109,8 @@ class PlatformSync:
             body["drive"] = drives[0]           # `drives`를 모르는 예전 사이트도 첫 파일은 받는다
         if drives and len(drives) > 1:
             body["drives"] = list(drives)
+        if scenes:                              # 회원들이 득점자·도움을 채울 장면. 없으면 사이트가 전에 받은 것을 지킨다
+            body["scenes"] = scenes[:120]
         self.sent.append(body)
         if self.dry_run:
             self._log(f"[경기 기록 dry-run] {self.url}{ENDPOINT} {json.dumps(body, ensure_ascii=False)}")
@@ -140,6 +144,30 @@ class PlatformSync:
             return None, True
         self._log(f"[경기 기록 실패] HTTP {resp.status_code}: {what}")
         return f"사이트가 HTTP {resp.status_code}로 답했습니다", True
+
+    def send_notes(self, notes: list[str]) -> bool | None:
+        """이번 실행의 「확인할 일」을 사이트에 보낸다(없으면 빈 목록 — 지난 것이 지워진다). 알림이 이미 갔으므로 실패해도 남기지 않는다."""
+        if not self.enabled:
+            return None
+        body = {"notes": [n.strip()[:500] for n in notes][:30]}
+        if self.dry_run:
+            self._log(f"[경기 기록 dry-run] {self.url}{FLOW_ENDPOINT} 확인할 일 {len(body['notes'])}건")
+            return True
+        try:
+            post = self._post
+            if post is None:
+                import requests
+                post = requests.post
+            resp = post(self.url + FLOW_ENDPOINT, data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "x-hl-key": self.key},
+                        timeout=TIMEOUT_SEC, allow_redirects=False)
+        except Exception as e:      # 키는 로그에 남기지 않는다
+            self._log(f"[처리 상태] 확인할 일을 보내지 못했습니다: {type(e).__name__}")
+            return False
+        if 200 <= resp.status_code < 300:
+            return True
+        self._log(f"[처리 상태] 확인할 일을 보내지 못했습니다: HTTP {resp.status_code}")
+        return False
 
     # 못 보낸 것 --------------------------------------------------------------
     def _keep(self, body: dict, reason: str) -> None:

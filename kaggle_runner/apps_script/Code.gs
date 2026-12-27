@@ -32,6 +32,8 @@ var TZ = 'Asia/Seoul';
 var COOLDOWN_MIN = 10;       // push 직후엔 상태가 늦게 바뀔 수 있어 이 시간 동안 다시 push하지 않는다
 var SLOW_INTERVAL_MIN = 55;   // FAST_DAYS가 아닌 요일의 확인 간격(5분 트리거 중 약 1시간에 한 번)
 var BREAKER_LIMIT = 3;        // 연속 실패 이만큼이면 자동 실행을 멈춘다
+var FLOW_EVERY_MIN = 50;      // 한울타리 사이트에 같은 단계를 다시 알리는 간격 — 화면은 두 시간 넘게 소식이 없으면 멈춘 것으로 본다
+var FLOW_URL = 'https://hanultari-vote.onrender.com';   // 문서에 주소를 안 적으면 이 주소 (platform_sync.py와 같다)
 var TICK_ERROR_LIMIT = 2;     // 확인·실행 요청 자체가 이만큼 이어서 실패하면 알린다(한 번짜리 통신 오류는 넘긴다)
 
 // raw GitHub에서 받지 못할 때 쓰는 kernel_bootstrap.py 사본 — 저장소 파일과 같게 유지한다
@@ -87,7 +89,8 @@ function tick_(force) {
     props.setProperty('LAST_SLOW_CHECK_AT', String(now.getTime()));
   }
 
-  handleUploads_(props, cfg, now);
+  var up = handleUploads_(props, cfg, now);
+  var flow = function (stage, n) { sendFlow_(props, cfg.rootFolderId, now, stage, n, up); };
 
   var counts = countInbox_(cfg.rootFolderId);
   var total = counts.inbox + counts.inbox2d;
@@ -96,23 +99,33 @@ function tick_(force) {
   var work = total + requests;
   var lastPush = props.getProperty('LAST_PUSH_AT');
   var outcomePending = !!lastPush && props.getProperty('OUTCOME_FOR') !== lastPush;
-  if (work === 0 && !outcomePending) return '새 영상 없음';
+  if (work === 0 && !outcomePending) {
+    flow(Number(props.getProperty('ERROR_STREAK') || 0) > 0 ? 'error' : 'idle', 0);
+    return '새 영상 없음';
+  }
 
   var status = kernelStatus_(cfg);
   recordOutcome_(props, status);
-  if (work === 0) return '새 영상 없음';
+  if (status === 'BUSY') flow('working', total);
+  if (work === 0) {
+    if (status !== 'BUSY') flow(status === 'ERROR' ? 'error' : 'idle', 0);
+    return '새 영상 없음';
+  }
   if (status === 'BUSY') return '처리 중 — ' + describeWork_(total, requests) + '는 실행 중인 커널이 이어서 가져갑니다';
   if (lastPush && now.getTime() - Number(lastPush) < COOLDOWN_MIN * 60000) {
+    flow('queued', total);
     return '방금 실행을 요청했습니다 — 잠시 뒤 다시 확인합니다';
   }
   if (Number(props.getProperty('ERROR_STREAK') || 0) >= BREAKER_LIMIT) {
     notifyBreakerOnce_(props, cfg);
+    flow('error', total);
     return '연속 실패로 자동 실행이 멈춰 있습니다 — Kaggle 로그 확인 후 resetBreaker() 실행';
   }
 
   var useGpu = counts.inbox2d > 0;
   pushKernel_(cfg, useGpu);
   props.setProperty('LAST_PUSH_AT', String(now.getTime()));
+  flow('queued', total);
   // 업로드가 아직 진행 중일 수 있어 "영상 N개 확인"은 기본으로 보내지 않는다 — 알림은 처리가
   // 다 끝난 뒤 러너가 한 통만 보낸다. 필요하면 NOTIFY_START=1.
   if (cfg.notifyStart && total > 0) {
@@ -222,24 +235,28 @@ function minutes_(value, fallback) {
  * 큰 파일이 아직 올라가는 중인지 Drive에서는 알 수 없다. 2026-12-27에는 작은 파일들이 끝나고 39분 뒤에야 큰 파일이
  * 들어왔다 — 그 사이에 옮기면 경기 뒷부분만 따로 처리되므로 자동 시작은 알림보다 넉넉히 늦춘다.
  * 여기서 난 Drive 오류가 01_inbox 처리를 막으면 안 되므로 기록만 남긴다.
+ * 돌려주는 값: 아직 00_upload에서 기다리는 영상 {count, startAt(자동 시작 예정 ms, 꺼져 있으면 0)} 또는 null — 사이트 화면용
  */
 function handleUploads_(props, cfg, now) {
-  if (!cfg.uploadQuietMin && !cfg.uploadAutoMin) return;
+  if (!cfg.uploadQuietMin && !cfg.uploadAutoMin) return null;
   var up;
   try {
     up = uploadState_(cfg.rootFolderId);
   } catch (e) {
     console.warn('업로드 폴더 확인 실패: ' + e);
-    return;
+    return null;
   }
   if (up.count === 0) {
     props.deleteProperty('UPLOAD_REMINDED');
     props.deleteProperty('UPLOAD_MOVE_FAILED');
-    return;
+    return null;
   }
   var quietMs = now.getTime() - up.latest;
-  if (cfg.uploadAutoMin && quietMs >= cfg.uploadAutoMin * 60000) moveUploads_(props, cfg, now, up);
+  if (cfg.uploadAutoMin && quietMs >= cfg.uploadAutoMin * 60000) {
+    if (moveUploads_(props, cfg, now, up)) return null;
+  }
   else if (cfg.uploadQuietMin && quietMs >= cfg.uploadQuietMin * 60000) remindUpload_(props, cfg, up);
+  return {count: up.count, startAt: cfg.uploadAutoMin ? up.latest + cfg.uploadAutoMin * 60000 : 0};
 }
 
 /** 같은 묶음은 한 번만, 영상이 더 올라오면 다시 알린다. */
@@ -260,7 +277,7 @@ function remindUpload_(props, cfg, up) {
 /**
  * 00_upload의 영상을 01_inbox로 옮긴다. 옮긴 뒤 처리 시작은 tick_의 나머지가 한다.
  * 커널이 돌고 있거나 방금 띄웠으면 다음 확인으로 미룬다 — 하나씩 옮기는 도중에 커널이 가져가면 나뉜 경기가 갈라진다.
- * Kaggle 상태 확인 오류는 그대로 던져 '자동 시작 오류' 알림으로 이어지게 한다.
+ * Kaggle 상태 확인 오류는 그대로 던져 '자동 시작 오류' 알림으로 이어지게 한다. 다 옮겼으면 true.
  */
 function moveUploads_(props, cfg, now, up) {
   var lastPush = Number(props.getProperty('LAST_PUSH_AT') || 0);
@@ -283,6 +300,7 @@ function moveUploads_(props, cfg, now, up) {
   props.deleteProperty('UPLOAD_MOVE_FAILED');
   notify_(cfg, '영상 ' + moved + '개를 자동으로 옮겼습니다',
     '하이라이트 제작을 시작합니다. 모두 끝나면 알림을 보내 드립니다.', ['soccer']);
+  return true;
 }
 
 /** 00_upload의 영상 파일들과 가장 늦게 올라온 시각(ms) */
@@ -324,6 +342,7 @@ function recordTickError_(err) {
     var n = Number(props.getProperty('TICK_ERRORS') || 0) + 1;
     props.setProperty('TICK_ERRORS', String(n));
     var topic = props.getProperty('NTFY_TOPIC');
+    if (n >= TICK_ERROR_LIMIT) sendFlow_(props, props.getProperty('ROOT_FOLDER_ID'), new Date(), 'error', 0, null);
     if (n < TICK_ERROR_LIMIT || !topic || props.getProperty('TICK_ERROR_NOTIFIED')) return;
     var http = String((err && err.message) || err).match(/HTTP (\d{3})/);
     var sent = notify_({topic: topic}, '하이라이트 자동 시작 오류',
@@ -333,6 +352,62 @@ function recordTickError_(err) {
   } catch (e) {
     console.warn('오류 알림 실패: ' + e);
   }
+}
+
+/**
+ * 지금 단계를 한울타리 사이트의 「하이라이트 처리 상태」로 보낸다. 단계가 바뀌면 바로, 그대로면 FLOW_EVERY_MIN마다.
+ * 처리할 것이 없거나 멈춰 있어도 00_upload에 기다리는 영상이 있으면 그쪽을 보여준다(멈춤은 그대로 멈춤).
+ * 화면용 소식일 뿐이라 어떤 오류도 밖으로 던지지 않는다. 키는 로그에 남기지 않는다.
+ */
+function sendFlow_(props, rootId, now, stage, videos, up) {
+  try {
+    var state = {stage: stage, videos: videos};
+    if (stage === 'idle' && up) {
+      state = {stage: 'upload', videos: up.count};
+      if (up.startAt) state.startAt = new Date(up.startAt).toISOString();
+    }
+    var text = JSON.stringify(state);
+    if (props.getProperty('FLOW_SENT') === text &&
+        now.getTime() - Number(props.getProperty('FLOW_SENT_AT') || 0) < FLOW_EVERY_MIN * 60000) return;
+    var site = platformDoc_(rootId);
+    if (!site) return;
+    var resp = UrlFetchApp.fetch(site.url + '/api/matches/flow', {
+      method: 'post', contentType: 'application/json', headers: {'x-hl-key': site.key},
+      payload: JSON.stringify({state: state}), followRedirects: false, muteHttpExceptions: true
+    });
+    if (resp.getResponseCode() !== 200) {
+      console.warn('사이트에 처리 상태를 보내지 못했습니다: HTTP ' + resp.getResponseCode());
+      return;
+    }
+    props.setProperty('FLOW_SENT', text);
+    props.setProperty('FLOW_SENT_AT', String(now.getTime()));
+  } catch (e) {
+    console.warn('사이트에 처리 상태를 보내지 못했습니다');
+  }
+}
+
+/** _state의 구글 문서 platform에서 {url, key}. 문서나 키가 없으면 null. 읽는 규칙은 platform_sync.py의 parse_doc과 같다. */
+function platformDoc_(rootId) {
+  var folders = DriveApp.getFolderById(rootId).getFoldersByName(STATE_FOLDER);
+  if (!folders.hasNext()) return null;
+  var files = folders.next().getFilesByName('platform');
+  while (files.hasNext()) {
+    var f = files.next();
+    if (f.isTrashed() || f.getMimeType() !== 'application/vnd.google-apps.document') continue;
+    var resp = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + f.getId() + '/export?mimeType=text%2Fplain', {
+      headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()}, muteHttpExceptions: true
+    });
+    if (resp.getResponseCode() !== 200) return null;
+    var url = '', key = '';
+    resp.getContentText().replace(/\uFEFF/g, '').split(/[\s,]+/).forEach(function (raw) {
+      var word = raw.replace(/^["'{}]+|["'{}]+$/g, '')
+        .replace(/^(PLATFORM_KEY|PLATFORM_URL|HL_KEY|key|url|KEY|URL)[:=]/, '').replace(/^["'{}]+|["'{}]+$/g, '');
+      if (word.indexOf('https://') === 0) url = url || word.replace(/\/+$/, '');
+      else if (/^[A-Za-z0-9_\-]{16,}$/.test(word)) key = key || word;
+    });
+    return key ? {url: url || FLOW_URL, key: key} : null;
+  }
+  return null;
 }
 
 function countInbox_(rootId) {

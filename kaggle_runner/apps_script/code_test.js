@@ -46,7 +46,8 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
   env.files = files;
 
   const stateFile = (name) => ({
-    getName: () => name, isTrashed: () => false,
+    getName: () => name, isTrashed: () => false, getId: () => 'id-' + name,
+    getMimeType: () => (name === 'platform' ? 'application/vnd.google-apps.document' : 'application/json'),
     getBlob: () => ({getDataAsString: () => env.state[name]}),
     setContent: (text) => { env.state[name] = text; },
   });
@@ -126,6 +127,13 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
       if (url.includes('raw.githubusercontent.com')) {
         if (!env.bootstrapOk) throw new Error('network down');
         return response(200, 'print("from github")  # inbox_runner');
+      }
+      if (url === 'https://www.googleapis.com/drive/v3/files/id-platform/export?mimeType=text%2Fplain') {
+        return response(200, env.state.platform);
+      }
+      if (url.endsWith('/api/matches/flow')) {
+        if (env.site === 'down') throw new Error('timeout');
+        return response(env.site || 200, {ok: true});
       }
       if (url === 'https://ntfy.sh/') return response(env.ntfyCode || 200, {id: 'n1'});
       throw new Error('unexpected url ' + url);
@@ -1293,6 +1301,58 @@ test('reviewList: 연도가 바뀌어도 이번 달 + 지난 2달을 센다', ()
   const env = monthEnv(games, {}, {now: Date.UTC(2027, 0, 12, 3)});
   assert.deepStrictEqual(plain(env.ctx.reviewList()).months.map((m) => [m.month, m.games, m.untagged]),
     [['2027-01', 1, 1], ['2026-12', 1, 1], ['2026-11', 1, 0]]);                      // 10월은 3달 밖
+});
+
+// ─── 한울타리 사이트로 보내는 처리 상태 ─────────────────────────────────────
+const SITE = 'https://hanultari-vote.onrender.com';
+const DOC = '\uFEFFkey: abcdefghijklmnop_1234\n';
+const sent = (env) => env.of(SITE + '/api/matches/flow').map((c) => c.body.state);
+
+test('처리 상태: 업로드 대기 → 시작 대기 → 제작 중 → 없음 순서로 바뀔 때만 보낸다', () => {
+  const at = SUNDAY_NOON - 5 * MIN;
+  const env = makeEnv({state: {platform: DOC}, files: {'00_upload': [{name: 'a.mp4', at}], '01_inbox': [], '01_inbox_2d': []}});
+  env.ctx.tick();
+  assert.deepStrictEqual(sent(env), [{stage: 'upload', videos: 1, startAt: new Date(at + 60 * MIN).toISOString()}]);
+  const call = env.of(SITE)[0];
+  assert.strictEqual(call.opts.headers['x-hl-key'], 'abcdefghijklmnop_1234');
+  assert.strictEqual(call.opts.followRedirects, false);
+  env.now += 5 * MIN; env.ctx.tick();
+  assert.strictEqual(sent(env).length, 1);                       // 같은 단계는 다시 보내지 않는다
+  env.now += 55 * MIN; env.ctx.tick();                           // 60분 조용 → 옮기고 시작
+  assert.deepStrictEqual(sent(env).pop(), {stage: 'queued', videos: 1});
+  env.status = 'RUNNING'; env.now += 5 * MIN; env.ctx.tick();
+  assert.deepStrictEqual(sent(env).pop(), {stage: 'working', videos: 1});
+  env.files['01_inbox'] = []; env.status = 'COMPLETE'; env.now += 5 * MIN; env.ctx.tick();
+  assert.deepStrictEqual(sent(env).pop(), {stage: 'idle', videos: 0});
+  const n = sent(env).length;
+  env.now += 51 * MIN; env.ctx.tick();
+  assert.strictEqual(sent(env).length, n + 1);                   // 그대로여도 한 시간 안에 한 번은 알린다
+});
+
+test('처리 상태: 실패하면 멈춤으로 보내고, 업로드 대기로 덮지 않는다', () => {
+  const env = makeEnv({state: {platform: DOC}, status: 'ERROR', props: {LAST_PUSH_AT: String(SUNDAY_NOON - 30 * MIN)},
+    files: {'00_upload': [{name: 'a.mp4', at: SUNDAY_NOON}], '01_inbox': [], '01_inbox_2d': []}});
+  env.ctx.tick(); env.now += 60 * 1000; env.ctx.tick();
+  assert.deepStrictEqual(sent(env), [{stage: 'error', videos: 0}]);
+});
+
+test('처리 상태: Kaggle 확인이 이어서 실패하면 멈춤으로 보낸다', () => {
+  const env = makeEnv({state: {platform: DOC}, status: 401, files: {'01_inbox': [video('a.mp4')], '01_inbox_2d': []}});
+  env.ctx.tick();
+  assert.deepStrictEqual(sent(env), []);
+  env.now += 5 * MIN; env.ctx.tick();
+  assert.deepStrictEqual(sent(env), [{stage: 'error', videos: 0}]);
+});
+
+test('처리 상태: 사이트가 꺼져 있거나 문서가 없어도 처리는 그대로 시작한다', () => {
+  for (const [state, site] of [[{platform: DOC}, 'down'], [{platform: DOC}, 503], [{platform: '키 없음'}, 200], [{}, 200], [null, 200]]) {
+    const env = makeEnv({state, files: {'01_inbox': [video('a.mp4')], '01_inbox_2d': []}});
+    env.site = site;
+    assert.ok(env.ctx.tick().includes('실행 요청함'));
+    assert.strictEqual(env.of(KAGGLE + 'SaveKernel').length, 1);
+    assert.strictEqual(env.props.FLOW_SENT, undefined);
+    assert.strictEqual(env.props.TICK_ERRORS, undefined);
+  }
 });
 
 let failed = 0;

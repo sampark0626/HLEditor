@@ -33,6 +33,7 @@ from kaggle_runner.common import (
 from kaggle_runner.platform_sync import drive_links
 from kaggle_runner.stores import RemoteFile
 
+SAME_SCENE_SEC = 10                           # 함성 간격이 이 안이면 같은 장면으로 본다
 MAX_ATTEMPTS = 3                              # 게시를 이만큼 시도하다 죽으면 자동으로는 더 하지 않는다
 PUBLISH_STATES = ("publish", "running")       # running은 지난 실행이 중간에 죽은 것
 DONE_STATES = ("published", "auto_published")
@@ -53,16 +54,38 @@ def description_from_clips(name: str, clips: list[dict], pre_sec: float) -> str:
     generate_description(분석 때 후보 목록으로 계산)과 같은 형식이다. 클립 일부를 뺀 영상이라
     클립 기록(dur·src_start·cands)으로 다시 계산해야 시각이 맞는다.
     """
-    shot_lines, offset = [], 0.0
+    return yt_up.format_description(name, [
+        f"{_mmss(t)} 슈팅 #{i}  (원본 {_mmss(peak)})" for i, (t, peak, _) in enumerate(_shots(clips, pre_sec), 1)])
+
+
+def scenes_from_clips(clips: list[dict], pre_sec: float) -> list[dict]:
+    """한울타리 사이트의 「골 기록 채우기」에 보낼 장면. id는 원본 영상의 초, t는 하이라이트 안의 초, ai는 판정.
+
+    한 골에 함성이 두 번 잡히면 장면도 둘이 되어 골이 두 번 적힐 수 있다 — SAME_SCENE_SEC 안이면 하나로 묶는다.
+    판정이 틀릴 수 있어 골로 본 장면만이 아니라 슈팅·세이브도 함께 보낸다 — 회원들이 빠진 골을 찾아 준다.
+    """
+    out, last = [], None
+    for t, peak, kind in _shots(clips, pre_sec):
+        if last is not None and 0 <= peak - last <= SAME_SCENE_SEC:
+            if kind == "goal":
+                out[-1]["ai"] = "goal"
+        else:
+            out.append({"id": int(peak), "t": int(t), "ai": kind})
+        last = peak
+    return out
+
+
+def _shots(clips: list[dict], pre_sec: float):
+    """골·슈팅·세이브 후보마다 (하이라이트 안의 초, 원본 peak 초, 판정)."""
+    offset = 0.0
     for clip in clips:
         for cand in clip.get("cands") or []:
-            if (cand.get("type") or "").strip().lower() not in yt_up.SHOT_TYPES:
+            kind = (cand.get("type") or "").strip().lower()
+            if kind not in yt_up.SHOT_TYPES:
                 continue
             peak = float(cand.get("peak") or 0)
-            rel = max(0.0, max(0.0, peak - pre_sec) - float(clip.get("src_start") or 0))
-            shot_lines.append(f"{_mmss(offset + rel)} 슈팅 #{len(shot_lines) + 1}  (원본 {_mmss(peak)})")
+            yield offset + max(0.0, max(0.0, peak - pre_sec) - float(clip.get("src_start") or 0)), peak, kind
         offset += float(clip.get("dur") or 0)
-    return yt_up.format_description(name, shot_lines)
 
 
 def concat_clips(paths: list[Path], out: Path, workdir: Path) -> None:
@@ -204,7 +227,7 @@ class Publisher:
                 self._update_day(date, label, **shared)
         finally:            # 한울타리 경기 기록 — 원본 링크까지 담으려고 공유 뒤에 보낸다. 원본 처리가 죽어도 보낸다
             r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent,
-                            drives=drive_links(shared.get("orig_links")))
+                            drives=drive_links(shared.get("orig_links")), scenes=scenes_from_clips(play, sh.PRE_SEC))
         r._record("game", date=date, label=label, files=0, warnings=warnings, yt_url=yt_url)
 
     @staticmethod

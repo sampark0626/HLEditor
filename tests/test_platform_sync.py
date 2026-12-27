@@ -92,7 +92,8 @@ def test_runner_sends_link_after_youtube_upload(tmp_path, monkeypatch):
     h.add("g.mp4", 1500, start_min=0)
     h.run()
     assert [c["body"] for c in site.calls] == [
-        {"date": "2026-09-27", "label": 1, "url": "https://youtu.be/1경기", "title": "2026-09-27-1경기"}]
+        {"date": "2026-09-27", "label": 1, "url": "https://youtu.be/1경기", "title": "2026-09-27-1경기",
+         "scenes": [{"id": 100, "t": 0, "ai": "goal"}, {"id": 400, "t": 13, "ai": "goal"}]}]
 
 
 def test_runner_keeps_going_when_site_is_down(tmp_path, monkeypatch):
@@ -122,10 +123,12 @@ def test_review_publish_and_late_tag_send_kind_and_opponent(tmp_path, monkeypatc
     h.run()
     assert games(h)["status"] == "auto_published"
     assert site.calls[-1]["body"] == {"date": "2026-09-27", "label": 1, "url": "https://youtu.be/VID1",
-                                      "title": "2026-09-27-1경기"}
+                                      "title": "2026-09-27-1경기",
+                                      "scenes": [{"id": 100, "t": 0, "ai": "goal"}, {"id": 400, "t": 13, "ai": "goal"}]}
     late_tag(h, kind="opponent", opponent="OO FC")
     h.run()
     assert site.calls[-1]["body"]["kind"] == "opponent" and site.calls[-1]["body"]["opponent"] == "OO FC"
+    assert "scenes" not in site.calls[-1]["body"]            # 제목만 바뀐 것 — 사이트가 전에 받은 장면을 지킨다
 
 
 def test_runner_reads_drive_state_file_when_secrets_are_empty(tmp_path, monkeypatch):

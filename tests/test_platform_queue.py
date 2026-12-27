@@ -8,7 +8,7 @@ import pytest
 from test_inbox_runner import Harness
 from test_publish import YT, analyzed, games, late_tag, publish_request
 
-from kaggle_runner.platform_sync import ENDPOINT, QUEUE_FILE, PlatformSync, drive_links
+from kaggle_runner.platform_sync import ENDPOINT, FLOW_ENDPOINT, QUEUE_FILE, PlatformSync, drive_links
 
 D = "2026-09-27"
 KEY = "test-key-do-not-log"
@@ -20,11 +20,19 @@ class FakeSite:
 
     def __init__(self):
         self.bodies, self.keys, self.paths, self.statuses = [], [], [], []
+        self.notes, self.notes_status = [], 200        # 「확인할 일」은 링크와 따로 모은다
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                site.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == FLOW_ENDPOINT:
+                    site.notes.append((body, self.headers.get("x-hl-key")))
+                    self.send_response(site.notes_status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                site.bodies.append(body)
                 site.keys.append(self.headers.get("x-hl-key"))
                 site.paths.append(self.path)
                 self.send_response(site.statuses.pop(0) if site.statuses else 200)
@@ -82,7 +90,8 @@ def assert_no_secrets(h):
 def test_direct_publish_sends_the_shared_original(tmp_path, monkeypatch, site):
     h = direct(tmp_path, monkeypatch, site)
     h.run()
-    assert site.bodies == [{"date": D, "label": 1, "url": "https://youtu.be/1경기", "title": f"{D}-1경기", "drive": DRIVE}]
+    assert site.bodies == [{"date": D, "label": 1, "url": "https://youtu.be/1경기", "title": f"{D}-1경기", "drive": DRIVE,
+                            "scenes": [{"id": 100, "t": 0, "ai": "goal"}, {"id": 400, "t": 13, "ai": "goal"}]}]
     assert (site.paths, site.keys) == ([ENDPOINT], [KEY])
     h.run()
     assert len(site.bodies) == 1 and queue(h) is None              # 다시 보내지 않고 대기열도 안 만든다
@@ -122,6 +131,25 @@ def test_split_game_sends_every_original_and_the_band_post_links_the_site(tmp_pa
     [body] = site.bodies
     assert body["drive"] == DRIVE + "&p=1" and body["drives"] == [DRIVE + "&p=1", DRIVE + "&p=2"]
     assert "drive.google.com" not in h.notes[0]["message"] and h.notes[0]["message"].endswith(f"{site.url}/#video")
+
+
+# ─── 처리 상태 화면의 「확인할 일」 ───────────────────────────────────────────
+def test_notes_go_to_the_site_and_an_empty_list_clears_old_ones(tmp_path, monkeypatch, site):
+    h = direct(tmp_path, monkeypatch, site)
+    h.run()
+    assert site.notes == [({"notes": []}, KEY)]
+    h.run()
+    assert len(site.notes) == 1                                    # 한 일이 없으면 보내지 않는다
+
+
+def test_notes_failure_does_not_touch_the_publish(tmp_path, monkeypatch, site):
+    h = direct(tmp_path, monkeypatch, site)
+    site.statuses, site.notes_status = [500, 500], 503
+    h.run()
+    [(body, _)] = site.notes
+    assert "한울타리 경기 기록에 링크를 붙이지 못했습니다" in body["notes"][0]
+    assert day_game(h)["yt_url"] == "https://youtu.be/1경기" and len(h.notes) == 2
+    assert_no_secrets(h)
 
 
 # ─── 서버 오류 → 다시 보내기 ─────────────────────────────────────────────────

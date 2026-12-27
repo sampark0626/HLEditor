@@ -65,7 +65,7 @@ from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: 
 from kaggle_runner.notify import Notifier  # noqa: E402
 from kaggle_runner.platform_sync import DOC_NAME as PLATFORM_DOC  # noqa: E402
 from kaggle_runner.platform_sync import VIDEO_PAGE, PlatformSync, drive_links, parse_doc  # noqa: E402
-from kaggle_runner.publish import Publisher, description_from_clips  # noqa: E402
+from kaggle_runner.publish import Publisher, description_from_clips, scenes_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
 
@@ -789,7 +789,10 @@ class InboxRunner:
         events, self.report = self.report, []
         if not events:
             return
-        self._flush_game_events([e for e in events if e["kind"] not in MONTHLY_KINDS])
+        game_events = [e for e in events if e["kind"] not in MONTHLY_KINDS]
+        self._flush_game_events(game_events)
+        if game_events:
+            self.platform.send_notes(report_notes(game_events))
         # 월간 영상 결과는 경기 하이라이트 알림과 섞지 않고(본문이 BAND에 붙여넣는 글이다) 한 통씩 따로, 경기 알림 뒤에 보낸다
         for e in [e for e in events if e["kind"] in MONTHLY_KINDS]:
             title, message, tags = build_monthly_report(e)
@@ -1067,7 +1070,13 @@ class InboxRunner:
                     record.update(shared)
                     self.store.write_json(day_file(match_date), day)
         finally:        # 한울타리 경기 기록 — 원본 링크까지 담으려고 공유 뒤에 보낸다. 원본 처리가 죽어도 보낸다
-            self.platform.send(match_date, label, yt_url, name, drives=drive_links(record.get("orig_links")))
+            try:
+                scenes = scenes_from_clips(_clip_timeline(built), sh.PRE_SEC) if yt_url else None
+            except Exception as e:                      # 장면 목록 때문에 링크 보내기를 막지 않는다
+                self.log(f"[{label}] 골 장면 목록을 만들지 못했습니다: {e!r}")
+                scenes = None
+            self.platform.send(match_date, label, yt_url, name, drives=drive_links(record.get("orig_links")),
+                               scenes=scenes)
         self.summary["games"].append({"label": label, "date": match_date, "yt_url": yt_url,
                                       "error": yt_error})
 
