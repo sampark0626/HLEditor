@@ -164,7 +164,7 @@ def test_run_cleans_expired_clips_at_start_and_a_failure_does_not_stop_the_run(t
     h.add("g.mp4", 1500, start_min=0)
     h.run()
     assert not any(n.startswith("2026-06-01") for n in left(h))
-    assert [n["title"] for n in h.notes] == ["하이라이트 1경기 완료 (영상 1개 처리)"]
+    assert [n["title"] for n in h.notes] == ["하이라이트 1경기 완료 · 밴드에 붙일 글 (영상 1개 처리)"]
 
     monkeypatch.setattr(ir, "cleanup_clips", lambda r: (_ for _ in ()).throw(OSError("boom")))
     h2 = Harness(tmp_path / "again", monkeypatch)

@@ -30,7 +30,7 @@ from kaggle_runner.common import (
     is_auth_error,
     iso,
 )
-from kaggle_runner.platform_sync import first_drive_link
+from kaggle_runner.platform_sync import drive_links
 from kaggle_runner.stores import RemoteFile
 
 MAX_ATTEMPTS = 3                              # 게시를 이만큼 시도하다 죽으면 자동으로는 더 하지 않는다
@@ -204,7 +204,7 @@ class Publisher:
                 self._update_day(date, label, **shared)
         finally:            # 한울타리 경기 기록 — 원본 링크까지 담으려고 공유 뒤에 보낸다. 원본 처리가 죽어도 보낸다
             r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent,
-                            drive=first_drive_link(shared.get("orig_links")))
+                            drives=drive_links(shared.get("orig_links")))
         r._record("game", date=date, label=label, files=0, warnings=warnings, yt_url=yt_url)
 
     @staticmethod
@@ -354,7 +354,7 @@ class Publisher:
             record = self._update_day(date, label, name=name)
             # 늦게 태깅한 경기: 사이트에 종류·상대가 비어 있으면 채워지게 한 번 더 보낸다(이미 적힌 값은 사이트가 안 덮는다)
             r.platform.send(date, label, yt_url, name, kind=kind, opponent=opponent,
-                            drive=first_drive_link(record.get("orig_links")))
+                            drives=drive_links(record.get("orig_links")))
         clips_doc = r.store.read_json(clips_file(date, label))
         if clips_doc:
             self._rename_originals(date, label, clips_doc, file_name, warnings)

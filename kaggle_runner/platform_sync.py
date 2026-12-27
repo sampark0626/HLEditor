@@ -2,7 +2,8 @@
 
 YouTube에 올린 뒤 날짜 + 경기 번호 + 링크를 사이트의 `POST /api/matches/video`로 보내면, 사이트가 그 날짜·번호의
 경기에 영상을 붙인다(없으면 빈 경기를 만든다). 경기 종류·상대 이름이 태깅돼 있으면 같이 보내고, 사이트는
-비어 있을 때만 채운다 — 사이트에서 사람이 적은 값이 이긴다. 공유한 원본(Drive) 링크가 있으면 `drive`로 같이 보낸다.
+비어 있을 때만 채운다 — 사이트에서 사람이 적은 값이 이긴다. 공유한 원본(Drive) 링크가 있으면 `drive`로 같이 보낸다
+(나뉜 파일이면 `drives`에 전부).
 
 비밀값 (hl_secrets.json):
   PLATFORM_URL   사이트 주소. 예: https://hanultari-vote.onrender.com  — 비우면 이 기능은 꺼진다
@@ -22,12 +23,13 @@ DEFAULT_URL = "https://hanultari-vote.onrender.com"     # 구글 문서에 주�
 DOC_NAME = "platform"                                   # Drive _state의 구글 문서 이름
 TIMEOUT_SEC = 60
 QUEUE_FILE = "platform_queue.json"                      # Drive _state — 못 보낸 링크
+VIDEO_PAGE = "/#video"                                   # 사이트의 하이라이트 화면 — BAND 글에 원본 대신 넣는 주소
 DRIVE_PREFIXES = ("https://drive.google.com/", "https://docs.google.com/")      # 사이트가 받는 원본 주소
 
 
-def first_drive_link(links: list[str] | None) -> str | None:
-    """날짜 기록의 `orig_links`에서 사이트로 보낼 원본 주소 — 사이트는 하나만 받아 나뉜 파일이면 첫 파일."""
-    return next((u for u in links or [] if u.startswith(DRIVE_PREFIXES)), None)
+def drive_links(links: list[str] | None) -> list[str]:
+    """날짜 기록의 `orig_links`에서 사이트로 보낼 원본 주소. 나뉜 파일이면 여러 개다."""
+    return [u for u in links or [] if u.startswith(DRIVE_PREFIXES)]
 
 
 def _key(body: dict) -> tuple[str, int]:
@@ -86,7 +88,7 @@ class PlatformSync:
         return bool(self.url and self.key)
 
     def send(self, date: str, label, yt_url: str | None, title: str | None = None, *,
-             kind: str | None = None, opponent: str | None = None, drive: str | None = None) -> bool | None:
+             kind: str | None = None, opponent: str | None = None, drives: list[str] | None = None) -> bool | None:
         """보냈으면 True, 실패면 False, 꺼져 있거나 보낼 것이 없으면 None."""
         if not self.enabled or not yt_url or yt_url.startswith("https://youtu.be/DRYRUN-"):
             return None
@@ -101,8 +103,10 @@ class PlatformSync:
             body["kind"] = kind
         if kind == "opponent" and opponent:
             body["opponent"] = opponent
-        if drive:
-            body["drive"] = drive
+        if drives:
+            body["drive"] = drives[0]           # `drives`를 모르는 예전 사이트도 첫 파일은 받는다
+        if drives and len(drives) > 1:
+            body["drives"] = list(drives)
         self.sent.append(body)
         if self.dry_run:
             self._log(f"[경기 기록 dry-run] {self.url}{ENDPOINT} {json.dumps(body, ensure_ascii=False)}")

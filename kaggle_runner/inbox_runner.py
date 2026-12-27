@@ -64,7 +64,7 @@ from kaggle_runner.common import (  # noqa: E402
 from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: E402
 from kaggle_runner.notify import Notifier  # noqa: E402
 from kaggle_runner.platform_sync import DOC_NAME as PLATFORM_DOC  # noqa: E402
-from kaggle_runner.platform_sync import PlatformSync, first_drive_link, parse_doc  # noqa: E402
+from kaggle_runner.platform_sync import VIDEO_PAGE, PlatformSync, drive_links, parse_doc  # noqa: E402
 from kaggle_runner.publish import Publisher, description_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
@@ -379,14 +379,33 @@ def _window_records(windows: list[dict]) -> list[dict]:
             for w in windows]
 
 
-def band_text(day: dict) -> str:
-    """그날 BAND 글. 영상 줄은 `· {날짜}-{n경기}[-상대]` — YouTube 제목과 같은 경기 이름이다.
+def _game_title(day: dict, game: dict) -> str:
+    """BAND 글의 경기 줄: `1경기 (라온FC)`. 날짜는 첫 줄에 있어 되풀이하지 않는다. 상대를 모르면 `1경기`."""
+    label = game["label"]
+    side = (game.get("name") or "").removeprefix(naming.game_name(day["date"], label)).lstrip("-").strip()
+    return f"{label} ({side})" if side else label
 
-    게시 단계가 최종 이름(상대팀 포함)을 기록에 남기면 그것을, 없으면(분석 때 바로 올린 경기) 날짜-경기번호를 쓴다.
+
+def band_text(day: dict, site_url: str = "") -> str:
+    """그날 BAND 글 — 그대로 복사해 붙이는 글이라 확인할 일은 섞지 않는다.
+
+    경기 기록 사이트와 연동돼 있으면(site_url) 원본 링크를 늘어놓는 대신 사이트의 하이라이트 화면 주소 하나를 넣는다.
+    연동이 꺼져 있으면 원본 링크를 아래에 모은다.
     """
-    links = [(g.get("name") or naming.game_name(day["date"], g["label"]), g["yt_url"], g.get("orig_links") or [])
-             for g in day.get("games", []) if g.get("yt_url")]
-    return band_poster.format_post_content(links, match_date=day["date"])
+    games = [g for g in day.get("games", []) if g.get("yt_url")]
+    lines = [f"{_month_day_text(day['date'])} 경기 하이라이트입니다.", ""]
+    for g in games:
+        lines += [_game_title(day, g), g["yt_url"], ""]
+    originals = [(g, g.get("orig_links") or []) for g in games]
+    if any(links for _, links in originals):
+        if site_url:
+            lines += ["원본 영상은 한울타리 사이트에 로그인하면 볼 수 있습니다.", site_url + VIDEO_PAGE]
+        else:
+            lines.append("[원본 영상]")
+            for g, links in originals:
+                for k, link in enumerate(links, start=1):
+                    lines += [g["label"] + (f" ({k}/{len(links)})" if len(links) > 1 else ""), link]
+    return "\n".join(lines).strip()
 
 
 def auto_publish_at(match_date: str, now: datetime) -> str:
@@ -407,17 +426,59 @@ GAME_KINDS = ("game", "none", "yt_fail")        # 경기 하나를 처리한 결
 PROBLEM_KINDS = ("none", "yt_fail", "fail", "2d_fail", "pub_fail", "retitle_fail", "site_fail")
 MONTHLY_KINDS = ("monthly", "monthly_fail")     # 월간 영상 결과 — 알림이 따로 간다
 # 검토 대기 경기가 있으면 같은 분석 단계의 확인할 일(※ 줄)은 검토 알림에 같이 싣는다
-ANALYSIS_NOTE_KINDS = ("none", "fail", "2d_ok", "2d_fail")
+ANALYSIS_NOTE_KINDS = ("none", "fail", "short", "2d_ok", "2d_fail")
 # 검토 대기였던 경기가 같은 실행에서 이렇게 끝나면(게시 단계 결과) "검토 준비" 알림을 보내지 않는다
 SETTLED_KINDS = ("game", "yt_fail", "skip", "pub_fail")
 
 
+LOW_BITRATE = re.compile(r"^원본 녹화 화질이 ([\d.]+)Mbps로 낮습니다\.")
+SHORT_LISTED = 3                                # 짧은 영상 이름은 이만큼만 적는다
+
+
+def _duration_text(sec: float) -> str:
+    return f"{sec:.0f}초" if sec < 60 else f"{sec / 60:.1f}분"
+
+
+def _join_labels(labels: list[str]) -> str:
+    """["1경기", "2경기"] → "1·2경기"."""
+    labels = list(dict.fromkeys(labels))
+    if len(labels) > 1 and all(x.endswith("경기") for x in labels):
+        return "·".join(x.removesuffix("경기") for x in labels) + "경기"
+    return "·".join(labels)
+
+
+def _warning_notes(events: list[dict]) -> list[str]:
+    """경기마다 붙은 경고 → ※ 줄. 같은 경고는 한 줄로 묶는다(비트레이트는 경기마다 조금씩 달라 가장 낮은 값으로)."""
+    groups: dict[str, dict] = {}
+    for e in events:
+        for w in e.get("warnings", []):
+            low = LOW_BITRATE.match(w)
+            g = groups.setdefault("low_bitrate" if low else w, {"labels": [], "text": w, "mbps": None})
+            g["labels"].append(e.get("label", ""))
+            if low and (g["mbps"] is None or float(low[1]) < g["mbps"]):
+                g["mbps"], g["text"] = float(low[1]), w
+    return [f"※ {_join_labels(g['labels'])}: {g['text']}" for g in groups.values()]
+
+
+def _short_note(events: list[dict]) -> list[str]:
+    short = [e for e in events if e["kind"] == "short"]
+    if not short:
+        return []
+    listed = ", ".join(f"{e['names']} {_duration_text(e['duration'])}" for e in short[:SHORT_LISTED])
+    more = f" 외 {len(short) - SHORT_LISTED}개" if len(short) > SHORT_LISTED else ""
+    note = (f"※ 짧은 영상 {len(short)}개는 건너뛰었습니다 ({listed}{more}). "
+            f"{short[0]['min_sec'] / 60:.0f}분보다 짧으면 만들지 않습니다.")
+    if any(e["duration"] >= 60 for e in short):     # 몇 초짜리는 잘못 눌린 촬영이지만, 몇 분짜리는 경기 뒷부분일 수 있다
+        note += ("\n경기 뒷부분이라면 04_failed의 이 파일과 앞부분 파일을 함께 01_inbox로 옮겨 주세요. "
+                 "둘을 합쳐 처리합니다.")
+    return [note]
+
+
 def report_notes(events: list[dict]) -> list[str]:
-    """이벤트 → ※ 줄(확인할 일)."""
-    notes: list[str] = []
+    """이벤트 → ※ 줄(확인할 일). BAND 글에는 넣지 않고 따로 보낸다."""
+    notes = _warning_notes(events) + _short_note(events)
     for e in events:
         kind, label = e["kind"], e.get("label", "")
-        notes += [f"※ {label}: {w}" for w in e.get("warnings", [])]
         if kind == "none":
             notes.append(f"※ {label}: 하이라이트 없음 — 채택된 장면이 없어 YouTube에 올리지 않았습니다 "
                          f"(후보 {e['cands']}개, 확인필요 {e['maybe']}개). 원본은 HLEditor/03_done에 있습니다.")
@@ -444,27 +505,38 @@ def report_notes(events: list[dict]) -> list[str]:
     return notes
 
 
-def build_report(events: list[dict], days: dict[str, dict]) -> tuple[str, str, list[str]]:
-    """실행 결과 이벤트 → (제목, 본문, 태그). 본문 앞은 그날 BAND 글 전체(탭하면 복사), 뒤의 ※ 줄은 확인할 일."""
+def build_report(events: list[dict], days: dict[str, dict],
+                 site_url: str = "") -> list[tuple[str, str, list[str]]]:
+    """실행 결과 이벤트 → 보낼 알림 [(제목, 본문, 태그), ...].
+
+    BAND에 붙일 글과 확인할 일(※ 줄)은 서로 다른 알림이다 — 탭하면 본문 전체가 복사되므로 섞으면 ※ 줄까지 딸려 간다.
+    폰에서는 나중에 온 알림이 위에 보여 BAND 글을 마지막에 보낸다.
+    """
     published = sum(1 for e in events if e["kind"] == "game")
-    videos = sum(e.get("files", 0) for e in events if e["kind"] in GAME_KINDS + ("fail",))
-    problems = sum(1 for e in events if e["kind"] in PROBLEM_KINDS)
-
+    videos = sum(e.get("files", 0) for e in events if e["kind"] in GAME_KINDS + ("fail", "short"))
+    problems = any(e["kind"] in PROBLEM_KINDS for e in events)
     dates = list(dict.fromkeys(e["date"] for e in events if e["kind"] in GAME_KINDS))
-    posts = [band_text(days[d]) for d in dates
+    posts = [band_text(days[d], site_url) for d in dates
              if d in days and any(g.get("yt_url") for g in days[d].get("games", []))]
-
     notes = report_notes(events)
-    message = "\n\n".join(posts)
-    if notes:
-        message += ("\n\n" if message else "") + "\n".join(notes)
-
-    head = f"하이라이트 {published}경기 완료" if published else "올라간 하이라이트 없음"
     # 게시 단계(검토 뒤 게시)는 영상을 새로 처리하지 않아 처리 개수가 0이다 — 그땐 괄호를 뺀다
     count = f" (영상 {videos}개 처리)" if videos else ""
-    title = head + (f" · 확인 필요 {problems}건" if problems else "") + count
-    tags = (["soccer"] if published else []) + (["warning"] if problems else [])
-    return title, message, tags
+
+    out = []
+    if notes or not posts:
+        head = "하이라이트 확인 필요" if published else "올라간 하이라이트 없음 · 확인 필요"
+        out.append((head + (f" {len(notes)}건" if notes else "") + ("" if posts else count),
+                    "\n\n".join(notes) or "이번 실행에서 새로 올라간 영상이 없습니다.",
+                    ["warning"] if problems else ["memo"]))
+    if posts:
+        head = f"하이라이트 {published}경기 완료 · 밴드에 붙일 글" if published else "밴드에 붙일 글"
+        out.append((head + count, "\n\n".join(posts), ["soccer"]))
+    return out
+
+
+def _month_day_text(date_str: str) -> str:
+    _, m, d = date_str.split("-")
+    return f"{int(m)}월 {int(d)}일"
 
 
 def _month_day(date_str: str) -> str:
@@ -729,7 +801,7 @@ class InboxRunner:
         rest = [e for e in events if e["kind"] != "pending"]
         pending = [e for e in events if e["kind"] == "pending"]
         # 같은 실행 안에서 검토·게시까지 끝난 경기는 "검토 준비" 알림에서 뺀다 — 이미 끝났는데 검토 링크가 가면 헷갈린다.
-        # 분석 때 붙은 ※ 줄(원본 화질·나뉜 파일 등)은 게시 결과 쪽으로 옮겨 BAND 글 알림에 남긴다.
+        # 분석 때 붙은 ※ 줄(원본 화질 등)은 게시 결과 쪽으로 옮겨 확인할 일 알림에 남긴다.
         settled = {}
         for e in rest:
             if e["kind"] in SETTLED_KINDS:
@@ -755,8 +827,8 @@ class InboxRunner:
             day = self._day_for(date, rest)
             if day:
                 days[date] = day
-        title, message, tags = build_report(rest, days)
-        self.notify.send(title, message, tags=tags)
+        for title, message, tags in build_report(rest, days, self.platform.url if self.platform.enabled else ""):
+            self.notify.send(title, message, tags=tags)
 
     def recover_processing(self) -> None:
         """지난 실행이 죽고 02_processing에 남긴 파일을 원래 폴더로 되돌린다."""
@@ -861,12 +933,13 @@ class InboxRunner:
             warnings.append(f"다음 파트가 오지 않아 도착한 부분만 처리했습니다 — 30분에서 끝난 파일이라 뒷부분 파일을 "
                             f"{self.s.wait_next_part_sec / 60:.0f}분 기다렸습니다. 딱 30분 경기였다면 무시하세요.")
         if len(parts) > 1:
-            warnings.append(f"나뉜 파일 {len(parts)}개를 한 경기로 합쳤습니다.")
+            self.log(f"나뉜 파일 {len(parts)}개를 한 경기로 합칩니다")      # 정상 동작이라 알림에는 넣지 않는다
 
         if group.duration < self.s.min_game_sec:
             self._fail([p.remote for p in parts],
-                       f"영상이 {group.duration / 60:.1f}분으로 너무 짧아 처리하지 않았습니다 "
-                       f"(최소 {self.s.min_game_sec / 60:.0f}분).")
+                       f"영상이 {_duration_text(group.duration)}로 너무 짧아 처리하지 않았습니다 "
+                       f"(최소 {self.s.min_game_sec / 60:.0f}분).",
+                       kind="short", duration=group.duration, min_sec=self.s.min_game_sec)
             return
 
         if len(parts) == 1:
@@ -994,7 +1067,7 @@ class InboxRunner:
                     record.update(shared)
                     self.store.write_json(day_file(match_date), day)
         finally:        # 한울타리 경기 기록 — 원본 링크까지 담으려고 공유 뒤에 보낸다. 원본 처리가 죽어도 보낸다
-            self.platform.send(match_date, label, yt_url, name, drive=first_drive_link(record.get("orig_links")))
+            self.platform.send(match_date, label, yt_url, name, drives=drive_links(record.get("orig_links")))
         self.summary["games"].append({"label": label, "date": match_date, "yt_url": yt_url,
                                       "error": yt_error})
 
@@ -1279,13 +1352,13 @@ class InboxRunner:
                 warnings.append(f"원본 공유 링크를 만들지 못했습니다({entry.get('name')}) — {str(e)[:120]}")
         return {"orig_links": links} if links else {}
 
-    def _fail(self, files: list[RemoteFile], reason: str) -> None:
+    def _fail(self, files: list[RemoteFile], reason: str, *, kind: str = "fail", **fields) -> None:
         for rf in files:
             self.store.move(rf, "processing", "failed")
             self._set_claim(rf, status="failed", reason=reason[:300])
         names = ", ".join(rf.name for rf in files)
         self.summary["failed"].append({"files": names, "reason": reason})
-        self._record("fail", names=names, files=len(files), reason=reason)
+        self._record(kind, names=names, files=len(files), reason=reason, **fields)
 
     def _drop_local(self, part: LocalPart) -> None:
         self.local.pop(part.remote.id, None)

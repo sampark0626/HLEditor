@@ -130,14 +130,14 @@ def test_review_mode_sends_a_review_notification_instead_of_the_band_post(tmp_pa
 def test_review_notification_carries_the_analysis_warnings_and_problems(tmp_path, monkeypatch, yt):
     h = review_harness(tmp_path, monkeypatch)
     h.add("p1.mp4", 1800, start_min=0)
-    h.add("p2.mp4", 600, start_min=30)                                     # 나뉜 파일 → 합쳤다는 경고
-    h.add("bad.mp4", 100, start_min=120)                                   # 너무 짧아 실패
+    h.add("p2.mp4", 600, start_min=30)                                     # 나뉜 파일 — 정상 병합은 알리지 않는다
+    h.add("bad.mp4", 100, start_min=120)                                   # 너무 짧아 건너뜀
     h.run()
     assert len(h.notes) == 1
     msg = h.notes[0]["message"]
-    assert "※ 1경기: 나뉜 파일 2개를 한 경기로 합쳤습니다" in msg
-    assert "※ 처리 실패 — bad.mp4" in msg
-    assert h.notes[0]["tags"] == ["soccer", "warning"]
+    assert "합쳤습니다" not in msg and "처리 실패" not in msg
+    assert "※ 짧은 영상 1개는 건너뛰었습니다 (bad.mp4 1.7분)" in msg
+    assert h.notes[0]["tags"] == ["soccer"]
 
 
 def test_review_notification_without_review_url_has_no_click(tmp_path, monkeypatch, yt):
@@ -186,7 +186,7 @@ def test_review_mode_falls_back_to_publishing_when_clips_cannot_be_stored(tmp_pa
     assert h.files("done") == [f"{GAME}_원본.mp4"]                          # 원본 이름 변경은 한 번만
     msg = h.notes[0]["message"]
     assert "※ 1경기: 클립 보관 실패 — boom" in msg and "※ 1경기: 클립 보관에 실패해 검토 없이 바로 게시했습니다." in msg
-    assert f"· {GAME}\nhttps://youtu.be/1경기" in msg                        # BAND 글이 온다
+    assert "1경기\nhttps://youtu.be/1경기" in h.notes[1]["message"]          # BAND 글이 온다
     assert "검토 준비" not in h.notes[0]["title"]
 
 
@@ -236,9 +236,8 @@ def test_publish_uploads_all_clips_and_sends_the_band_post(tmp_path, monkeypatch
     assert day["games"][0]["yt_url"] == "https://youtu.be/VID1" and day["games"][0]["name"] == GAME
 
     [note] = h.notes
-    assert note["title"] == "하이라이트 1경기 완료" and "click" not in note        # 영상을 새로 처리하지 않아 개수는 없다
-    assert f"· {GAME}\nhttps://youtu.be/VID1" in note["message"]
-    assert "2026년 09월 27일 경기 하이라이트 영상입니다." in note["message"]
+    assert note["title"] == "하이라이트 1경기 완료 · 밴드에 붙일 글" and "click" not in note        # 영상을 새로 처리하지 않아 개수는 없다
+    assert note["message"].startswith("9월 27일 경기 하이라이트입니다.\n\n1경기\nhttps://youtu.be/VID1")
     assert not list(h.workdir.glob("pub_*")) and h.files("output") == []
 
 
@@ -258,7 +257,7 @@ def test_manual_tags_do_not_remove_opponent_goals_but_removed_clips_are_dropped(
     game = games(h)
     assert (game["status"], game["published_clips"]) == ("published", [1, 3])      # 검토를 거쳤으니 published
     assert h.notes[0]["message"].count("https://youtu.be/VID1") == 1
-    assert f"· {GAME}-OO FC\nhttps://youtu.be/VID1" in h.notes[0]["message"]       # BAND 글도 상대 이름까지
+    assert "1경기 (OO FC)\nhttps://youtu.be/VID1" in h.notes[0]["message"]       # BAND 글도 상대 이름까지
 
 
 def test_originals_get_the_final_name_with_the_opponent(tmp_path, monkeypatch, yt):
@@ -288,8 +287,8 @@ def test_publish_shares_the_renamed_originals_and_links_them_in_the_band_post(tm
     done = h.root / "03_done"
     links = [str(done / f"{GAME}-OO FC_원본1.mp4"), str(done / f"{GAME}-OO FC_원본2.mp4")]
     assert h.store.read_json(f"day_{D}.json")["games"][0]["orig_links"] == links   # 최종 이름으로 바꾼 뒤의 파일
-    assert (f"· {GAME}-OO FC\nhttps://youtu.be/VID1\n\n[전체 영상(원본)]\n"
-            f"· {GAME}-OO FC (1/2)\n{links[0]}\n· {GAME}-OO FC (2/2)\n{links[1]}\n") in h.notes[0]["message"]
+    assert h.notes[0]["message"].endswith(f"1경기 (OO FC)\nhttps://youtu.be/VID1\n\n[원본 영상]\n"
+                                          f"1경기 (1/2)\n{links[0]}\n1경기 (2/2)\n{links[1]}")
 
 
 def test_scrimmage_name_and_opponent_free_title(tmp_path, monkeypatch, yt):
@@ -365,8 +364,8 @@ def test_each_publish_game_of_the_day_is_uploaded_in_order(tmp_path, monkeypatch
     h.run()
     assert [u["title"] for u in yt.uploads] == [GAME, "2026-09-27-2경기"]
     [note] = h.notes
-    assert note["title"] == "하이라이트 2경기 완료"
-    assert note["message"].index("2026-09-27-1경기") < note["message"].index("2026-09-27-2경기")
+    assert note["title"] == "하이라이트 2경기 완료 · 밴드에 붙일 글"
+    assert note["message"].index("\n1경기") < note["message"].index("\n2경기")
 
 
 def test_publish_requests_go_out_before_new_videos_are_analysed(tmp_path, monkeypatch, yt):
@@ -480,7 +479,7 @@ def test_one_failing_game_does_not_block_the_others(tmp_path, monkeypatch, yt):
     h.run()
     assert games(h, "1경기")["status"] == "failed" and games(h, "2경기")["status"] == "auto_published"
     assert [u["title"] for u in yt.uploads] == ["2026-09-27-2경기"]
-    assert "하이라이트 1경기 완료 · 확인 필요 1건" == h.notes[0]["title"]
+    assert [n["title"] for n in h.notes] == ["하이라이트 확인 필요 1건", "하이라이트 1경기 완료 · 밴드에 붙일 글"]
 
 
 # ─── 늦은 태깅 → 제목 변경 ───────────────────────────────────────────────────
@@ -624,16 +623,16 @@ def test_generate_description_and_format_description_agree():
 def test_build_report_leaves_out_the_video_count_when_nothing_was_processed():
     days = {D: {"date": D, "games": [{"label": "1경기", "yt_url": "https://youtu.be/a"}]}}
     events = [{"kind": "game", "date": D, "label": "1경기", "files": 0, "yt_url": "https://youtu.be/a", "warnings": []}]
-    title, message, tags = ir.build_report(events, days)
-    assert title == "하이라이트 1경기 완료" and tags == ["soccer"]
-    assert "· 2026-09-27-1경기\nhttps://youtu.be/a" in message
+    [(title, message, tags)] = ir.build_report(events, days)
+    assert title == "하이라이트 1경기 완료 · 밴드에 붙일 글" and tags == ["soccer"]
+    assert "1경기\nhttps://youtu.be/a" in message
 
 
 def test_band_text_prefers_the_recorded_final_name():
     day = {"date": D, "games": [{"label": "1경기", "yt_url": "https://youtu.be/a", "name": f"{GAME}-OO FC"},
                                 {"label": "2경기", "yt_url": "https://youtu.be/b"}]}
     text = ir.band_text(day)
-    assert f"· {GAME}-OO FC\nhttps://youtu.be/a" in text and "· 2026-09-27-2경기\nhttps://youtu.be/b" in text
+    assert "\n1경기 (OO FC)\nhttps://youtu.be/a" in text and "\n2경기\nhttps://youtu.be/b" in text
 
 
 def test_settings_for_review_mode():
@@ -662,7 +661,7 @@ def test_games_published_in_the_same_run_get_no_stale_review_notification():
         {"label": "2경기", "yt_url": None}]}
     runner = SimpleNamespace(
         notify=SimpleNamespace(send=lambda title, message, **kw: sent.append((title, message, kw))),
-        s=SimpleNamespace(review_url=REVIEW_URL), _day_for=lambda date, events: day)
+        s=SimpleNamespace(review_url=REVIEW_URL), platform=SimpleNamespace(enabled=False, url=""), _day_for=lambda date, events: day)
     pending = lambda label, warns: {"kind": "pending", "date": "2026-12-13", "label": label,   # noqa: E731
                                     "name": f"2026-12-13-{label}", "clips": 40, "files": 1,
                                     "auto_at": "2026-12-14T09:00:00+09:00", "warnings": warns}
@@ -671,11 +670,11 @@ def test_games_published_in_the_same_run_get_no_stale_review_notification():
                "yt_url": "https://youtu.be/A"}]
     ir.InboxRunner._flush_game_events(runner, events)
     assert [t for t, _, _ in sent] == ["12/13 하이라이트 검토 준비 — 1경기",       # 아직 검토 안 한 2경기만
-                                       "하이라이트 1경기 완료 (영상 1개 처리)"]
+                                       "하이라이트 확인 필요 1건", "하이라이트 1경기 완료 · 밴드에 붙일 글 (영상 1개 처리)"]
     assert "2026-12-13-1경기 " not in sent[0][1] and "2026-12-13-2경기" in sent[0][1]
-    assert "※ 1경기: 원본 녹화 화질이 2.5Mbps로 낮습니다." in sent[1][1]          # 분석 때 경고는 BAND 글 알림 쪽으로
-    assert "https://youtu.be/A" in sent[1][1]
+    assert "※ 1경기: 원본 녹화 화질이 2.5Mbps로 낮습니다." in sent[1][1]          # 분석 때 경고는 게시 결과 쪽으로
+    assert "https://youtu.be/A" in sent[2][1] and "※" not in sent[2][1]
 
     sent.clear()
     ir.InboxRunner._flush_game_events(runner, events[:1] + events[2:])            # 전부 게시됨 → 검토 알림 없음
-    assert len(sent) == 1 and "검토 준비" not in sent[0][0]
+    assert len(sent) == 2 and not any("검토 준비" in t for t, _, _ in sent)

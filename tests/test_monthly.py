@@ -515,7 +515,7 @@ def test_monthly_build_waits_until_the_inbox_videos_are_processed(tmp_path, monk
     h.run()
     assert seen == [{"published": 1, "built": 1, "files_left": []}]          # 경기 영상(분석·게시)을 끝낸 다음에 월간 시작
     assert doc(h)["status"] == "done"
-    assert [n["title"] for n in h.notes] == ["하이라이트 1경기 완료 (영상 1개 처리)",
+    assert [n["title"] for n in h.notes] == ["하이라이트 1경기 완료 · 밴드에 붙일 글 (영상 1개 처리)",
                                              "2026년 12월 월간 하이라이트 완료"]    # 알림 순서도 그렇다
 
 

@@ -10,6 +10,7 @@
  *         FAST_DAYS (기본 "7,1" — 1=월 … 7=일, 이 요일엔 5분마다·나머지는 1시간마다 확인),
  *         NOTIFY_START (1이면 Kaggle을 시작할 때 "처리 시작" 알림도 보낸다. 기본 꺼짐 —
  *         영상을 여러 개 올리는 중에 일찍 오면 다 올라간 줄 알고 헷갈리기 때문),
+ *         UPLOAD_QUIET_MIN (기본 20 — 00_upload에 새 영상이 이만큼(분) 안 올라오면 "옮겨 주세요" 알림. 0이면 끔),
  *         KICK_KEY (실행 링크 doGet을 배포할 때만),
  *         REVIEW_URL (검토 페이지 웹 앱 주소 — "접근: 나만"으로 배포한 것. 자동 게시 알림을 누르면 열린다)
  *
@@ -22,6 +23,7 @@
 var KAGGLE_API = 'https://api.kaggle.com/v1/kernels.KernelsApiService/';
 var NTFY_URL = 'https://ntfy.sh/';
 var BOOTSTRAP_URL = 'https://raw.githubusercontent.com/sampark0626/HLEditor/main/kaggle_runner/kernel_bootstrap.py';
+var UPLOAD = '00_upload';     // 업로드 대기 장소 — 다 올라온 것으로 보이면 알리고, 더 지나면 INBOX로 옮긴다
 var INBOX = '01_inbox';
 var INBOX_2D = '01_inbox_2d';
 var VIDEO_EXT = /\.(mp4|mov|m4v|mkv|avi)$/i;
@@ -30,6 +32,7 @@ var TZ = 'Asia/Seoul';
 var COOLDOWN_MIN = 10;       // push 직후엔 상태가 늦게 바뀔 수 있어 이 시간 동안 다시 push하지 않는다
 var SLOW_INTERVAL_MIN = 55;   // FAST_DAYS가 아닌 요일의 확인 간격(5분 트리거 중 약 1시간에 한 번)
 var BREAKER_LIMIT = 3;        // 연속 실패 이만큼이면 자동 실행을 멈춘다
+var TICK_ERROR_LIMIT = 2;     // 확인·실행 요청 자체가 이만큼 이어서 실패하면 알린다(한 번짜리 통신 오류는 넘긴다)
 
 // raw GitHub에서 받지 못할 때 쓰는 kernel_bootstrap.py 사본 — 저장소 파일과 같게 유지한다
 var BOOTSTRAP_FALLBACK = [
@@ -54,9 +57,13 @@ function tick(opts) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return log_('다른 확인이 진행 중입니다');
   try {
-    return log_(tick_(!!(opts && opts.force === true)));
+    var msg = tick_(!!(opts && opts.force === true));
+    // 건너뛴 확인은 성공이 아니다 — 1시간마다 확인하는 요일에 오류 횟수가 지워지지 않게 그대로 둔다
+    if (msg.indexOf('건너뜀') !== 0) clearTickErrors_();
+    return log_(msg);
   } catch (e) {
     console.error(e);
+    recordTickError_(e);
     return '오류: ' + (e && e.message ? e.message : e);
   } finally {
     lock.releaseLock();
@@ -79,6 +86,8 @@ function tick_(force) {
     if (now.getTime() - lastSlow < SLOW_INTERVAL_MIN * 60000) return '건너뜀: 확인 요일이 아님';
     props.setProperty('LAST_SLOW_CHECK_AT', String(now.getTime()));
   }
+
+  handleUploads_(props, cfg, now);
 
   var counts = countInbox_(cfg.rootFolderId);
   var total = counts.inbox + counts.inbox2d;
@@ -187,6 +196,8 @@ function readConfig_(props) {
     topic: p.NTFY_TOPIC,
     slug: p.KERNEL_SLUG || 'hleditor-inbox',
     secretsDataset: p.SECRETS_DATASET || 'hl-secrets',
+    uploadQuietMin: minutes_(p.UPLOAD_QUIET_MIN, 20),
+    uploadAutoMin: minutes_(p.UPLOAD_AUTO_MIN, 60),
     notifyStart: /^(1|true|yes|on)$/i.test(String(p.NOTIFY_START || '').trim()),
     fastDays: String(p.FAST_DAYS || '7,1').split(',')
       .map(function (s) { return Number(s.trim()); })
@@ -197,6 +208,131 @@ function readConfig_(props) {
 function isFastDay_(now, fastDays) {
   var day = Number(Utilities.formatDate(now, 'Asia/Seoul', 'u'));  // 1=월 … 7=일
   return fastDays.indexOf(day) >= 0;
+}
+
+/** 분 단위 속성값. 비었거나 숫자가 아니면 기본값, 0이면 그 기능을 끈다. */
+function minutes_(value, fallback) {
+  var s = String(value === undefined || value === null ? '' : value).trim();
+  var n = Number(s);
+  return s === '' || !(n >= 0) ? fallback : n;
+}
+
+/**
+ * 00_upload에 새 영상이 한동안 더 올라오지 않으면 알리고(uploadQuietMin), 더 지나면 01_inbox로 옮긴다(uploadAutoMin).
+ * 큰 파일이 아직 올라가는 중인지 Drive에서는 알 수 없다. 2026-12-27에는 작은 파일들이 끝나고 39분 뒤에야 큰 파일이
+ * 들어왔다 — 그 사이에 옮기면 경기 뒷부분만 따로 처리되므로 자동 시작은 알림보다 넉넉히 늦춘다.
+ * 여기서 난 Drive 오류가 01_inbox 처리를 막으면 안 되므로 기록만 남긴다.
+ */
+function handleUploads_(props, cfg, now) {
+  if (!cfg.uploadQuietMin && !cfg.uploadAutoMin) return;
+  var up;
+  try {
+    up = uploadState_(cfg.rootFolderId);
+  } catch (e) {
+    console.warn('업로드 폴더 확인 실패: ' + e);
+    return;
+  }
+  if (up.count === 0) {
+    props.deleteProperty('UPLOAD_REMINDED');
+    props.deleteProperty('UPLOAD_MOVE_FAILED');
+    return;
+  }
+  var quietMs = now.getTime() - up.latest;
+  if (cfg.uploadAutoMin && quietMs >= cfg.uploadAutoMin * 60000) moveUploads_(props, cfg, now, up);
+  else if (cfg.uploadQuietMin && quietMs >= cfg.uploadQuietMin * 60000) remindUpload_(props, cfg, up);
+}
+
+/** 같은 묶음은 한 번만, 영상이 더 올라오면 다시 알린다. */
+function remindUpload_(props, cfg, up) {
+  if (Number(props.getProperty('UPLOAD_REMINDED') || 0) >= up.latest) return;
+  var auto = cfg.uploadAutoMin
+    ? Utilities.formatDate(new Date(up.latest + cfg.uploadAutoMin * 60000), TZ, 'HH:mm') : '';
+  var sent = notify_(cfg, '영상 ' + up.count + '개가 업로드 폴더에 있습니다',
+    (auto
+      ? '새 영상이 더 올라오지 않으면 ' + auto + ' 이후에 자동으로 처리를 시작합니다.\n' +
+        '다 올리셨으면 지금 00_upload의 영상을 01_inbox로 옮겨 바로 시작할 수도 있습니다.'
+      : '다 올리셨으면 00_upload의 영상을 01_inbox로 옮겨 주세요. 옮겨야 하이라이트 제작이 시작됩니다.\n' +
+        '아직 올리는 중이면 끝난 뒤에 옮기시면 됩니다.'),
+    ['open_file_folder'], 'https://drive.google.com/drive/folders/' + up.folderId);
+  if (sent) props.setProperty('UPLOAD_REMINDED', String(up.latest));
+}
+
+/**
+ * 00_upload의 영상을 01_inbox로 옮긴다. 옮긴 뒤 처리 시작은 tick_의 나머지가 한다.
+ * 커널이 돌고 있거나 방금 띄웠으면 다음 확인으로 미룬다 — 하나씩 옮기는 도중에 커널이 가져가면 나뉜 경기가 갈라진다.
+ * Kaggle 상태 확인 오류는 그대로 던져 '자동 시작 오류' 알림으로 이어지게 한다.
+ */
+function moveUploads_(props, cfg, now, up) {
+  var lastPush = Number(props.getProperty('LAST_PUSH_AT') || 0);
+  if (lastPush && now.getTime() - lastPush < COOLDOWN_MIN * 60000) return;
+  if (kernelStatus_(cfg) === 'BUSY') return;
+  var moved = 0;
+  try {
+    var inbox = DriveApp.getFolderById(cfg.rootFolderId).getFoldersByName(INBOX).next();
+    up.files.forEach(function (f) { f.moveTo(inbox); moved++; });
+  } catch (e) {
+    console.warn('01_inbox로 옮기기 실패: ' + e);
+    if (props.getProperty('UPLOAD_MOVE_FAILED')) return;
+    var told = notify_(cfg, '영상을 자동으로 옮기지 못했습니다',
+      '영상 ' + up.count + '개 중 ' + moved + '개만 옮겼습니다. 00_upload에 남은 영상을 01_inbox로 옮겨 주세요.',
+      ['warning'], 'https://drive.google.com/drive/folders/' + up.folderId);
+    if (told) props.setProperty('UPLOAD_MOVE_FAILED', '1');
+    return;
+  }
+  props.deleteProperty('UPLOAD_REMINDED');
+  props.deleteProperty('UPLOAD_MOVE_FAILED');
+  notify_(cfg, '영상 ' + moved + '개를 자동으로 옮겼습니다',
+    '하이라이트 제작을 시작합니다. 모두 끝나면 알림을 보내 드립니다.', ['soccer']);
+}
+
+/** 00_upload의 영상 파일들과 가장 늦게 올라온 시각(ms) */
+function uploadState_(rootId) {
+  var state = {count: 0, latest: 0, folderId: '', files: []};
+  var folders = DriveApp.getFolderById(rootId).getFoldersByName(UPLOAD);
+  if (!folders.hasNext()) return state;
+  var folder = folders.next();
+  state.folderId = folder.getId();
+  var files = folder.getFiles();
+  while (files.hasNext()) {
+    var f = files.next();
+    if (!isVideo_(f)) continue;
+    state.count++;
+    state.files.push(f);
+    state.latest = Math.max(state.latest, f.getDateCreated().getTime());
+  }
+  return state;
+}
+
+function isVideo_(f) {
+  return !f.isTrashed() &&
+    (String(f.getMimeType()).indexOf('video/') === 0 || VIDEO_EXT.test(f.getName()));
+}
+
+function clearTickErrors_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('TICK_ERRORS')) props.deleteProperty('TICK_ERRORS');
+  if (props.getProperty('TICK_ERROR_NOTIFIED')) props.deleteProperty('TICK_ERROR_NOTIFIED');
+}
+
+/**
+ * 확인이 이어서 실패하면 한 번 알린다. 정상으로 돌아왔다가 다시 실패하면 또 알린다.
+ * ntfy 주제는 외부 서비스라 오류 전문은 보내지 않고 HTTP 번호까지만 싣는다 — 전문은 실행 기록에 있다.
+ */
+function recordTickError_(err) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var n = Number(props.getProperty('TICK_ERRORS') || 0) + 1;
+    props.setProperty('TICK_ERRORS', String(n));
+    var topic = props.getProperty('NTFY_TOPIC');
+    if (n < TICK_ERROR_LIMIT || !topic || props.getProperty('TICK_ERROR_NOTIFIED')) return;
+    var http = String((err && err.message) || err).match(/HTTP (\d{3})/);
+    var sent = notify_({topic: topic}, '하이라이트 자동 시작 오류',
+      '새 영상 확인이나 Kaggle 실행 요청이 ' + n + '번 이어서 실패했습니다' + (http ? ' (HTTP ' + http[1] + ')' : '') + '.\n' +
+      '몇 분마다 다시 시도합니다. 처리가 계속 시작되지 않으면 Apps Script의 실행 기록을 확인해 주세요.', ['warning']);
+    if (sent) props.setProperty('TICK_ERROR_NOTIFIED', '1');
+  } catch (e) {
+    console.warn('오류 알림 실패: ' + e);
+  }
 }
 
 function countInbox_(rootId) {
@@ -210,9 +346,7 @@ function countVideos_(root, name) {
   var files = folders.next().getFiles();
   var n = 0;
   while (files.hasNext()) {
-    var f = files.next();
-    if (f.isTrashed()) continue;
-    if (String(f.getMimeType()).indexOf('video/') === 0 || VIDEO_EXT.test(f.getName())) n++;
+    if (isVideo_(files.next())) n++;
   }
   return n;
 }
@@ -304,19 +438,23 @@ function bootstrapText_() {
   return BOOTSTRAP_FALLBACK;
 }
 
-/** click이 있으면 알림을 눌렀을 때 그 주소가 열린다(없으면 ntfy 앱이 본문을 복사한다 — M8). */
+/** click이 있으면 알림을 눌렀을 때 그 주소가 열린다(없으면 ntfy 앱이 본문을 복사한다 — M8). 보냈으면 true. */
 function notify_(cfg, title, message, tags, click) {
   try {
     var payload = {topic: cfg.topic, title: title, message: message, tags: tags || []};
     if (click) payload.click = click;
-    UrlFetchApp.fetch(NTFY_URL, {
+    var resp = UrlFetchApp.fetch(NTFY_URL, {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify(payload),
       muteHttpExceptions: true
     });
+    if (resp.getResponseCode() === 200) return true;
+    console.warn('ntfy 알림 실패: HTTP ' + resp.getResponseCode());
+    return false;
   } catch (e) {
     console.warn('ntfy 알림 실패: ' + e);
+    return false;
   }
 }
 

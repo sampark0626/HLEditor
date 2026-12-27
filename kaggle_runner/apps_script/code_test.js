@@ -32,8 +32,15 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
 
   const iterator = (items) => { let i = 0; return {hasNext: () => i < items.length, next: () => items[i++]}; };
   const folder = (name) => ({
+    getId: () => 'id-' + name,
     getFiles: () => iterator((env.files[name] || []).map((f) => ({
       getName: () => f.name, getMimeType: () => f.mime || 'application/octet-stream', isTrashed: () => !!f.trashed,
+      getDateCreated: () => { if (f.broken) throw new Error('Drive 오류'); return new Date(f.at || 0); },
+      moveTo: (to) => {
+        if (f.stuck) throw new Error('권한 없음');
+        env.files[name].splice(env.files[name].indexOf(f), 1);
+        env.files[to.getId().slice(3)].push(f);
+      },
     }))),
   });
   env.files = files;
@@ -97,6 +104,7 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
         assert.strictEqual(tz, 'Asia/Seoul');
         const kst = new Date(date.getTime() + 9 * 3600 * 1000);
         if (fmt === 'yyyy-MM-dd') return kst.toISOString().slice(0, 10);
+        if (fmt === 'HH:mm') return kst.toISOString().slice(11, 16);
         assert.strictEqual(fmt, 'u');
         const day = kst.getUTCDay();  // 0=일
         return String(day === 0 ? 7 : day);
@@ -119,7 +127,7 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
         if (!env.bootstrapOk) throw new Error('network down');
         return response(200, 'print("from github")  # inbox_runner');
       }
-      if (url === 'https://ntfy.sh/') return response(200, {id: 'n1'});
+      if (url === 'https://ntfy.sh/') return response(env.ntfyCode || 200, {id: 'n1'});
       throw new Error('unexpected url ' + url);
     },
     // Drive 썸네일(reviewThumbs): env.thumbs = {파일 ID: thumbnailLink | 상태 코드(숫자)}
@@ -366,6 +374,182 @@ test('installTrigger는 기존 tick 트리거를 지우고 5분 트리거 하나
   env.ctx.installTrigger();
   env.ctx.installTrigger();
   assert.deepStrictEqual(env.triggers, [{fn: 'tick', n: 5}]);
+});
+
+// ─── 옮기기 알림(00_upload) · 확인 오류 알림 ─────────────────────────────────
+const notes = (env) => env.of('https://ntfy.sh/').map((c) => c.body);
+const uploaded = (name, minAgo, over = {}) =>
+  Object.assign(video(name), {at: SUNDAY_NOON - minAgo * MIN}, over);
+
+test('옮기기 알림: 마지막 업로드 뒤 20분이 지나야, 묶음마다 한 번만 보낸다', () => {
+  const env = makeEnv({files: {'00_upload': [uploaded('a.mp4', 40), uploaded('b.mp4', 19), {name: 'n.txt', at: 1},
+    uploaded('t.mp4', 1, {trashed: true})], '01_inbox': []}});
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 0);
+  env.now += MIN;
+  assert.strictEqual(env.ctx.tick(), '새 영상 없음');
+  assert.strictEqual(notes(env).length, 1);
+  assert.match(notes(env)[0].title, /영상 2개/);
+  assert.match(notes(env)[0].message, /12:41 이후에 자동으로/);     // 마지막 업로드 11:41 + 60분
+  assert.match(notes(env)[0].message, /01_inbox로 옮겨/);
+  assert.strictEqual(notes(env)[0].click, 'https://drive.google.com/drive/folders/id-00_upload');
+  assert.strictEqual(env.of(KAGGLE).length, 0);          // 알리기만 하고 처리는 시작하지 않는다
+  env.now += 30 * MIN;
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 1);
+});
+
+test('옮기기 알림: 영상이 더 올라오면 다시 20분을 기다려 한 번 더, 일부만 옮긴 것으로는 다시 울리지 않는다', () => {
+  const env = makeEnv({files: {'00_upload': [uploaded('a.mp4', 30), uploaded('b.mp4', 25)]}});
+  env.ctx.tick();
+  env.files['00_upload'].pop();      // 가장 늦게 올라온 것을 먼저 옮겨도
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 1);
+  env.files['00_upload'].push(uploaded('c.mp4', 0));
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 1);
+  env.now += 20 * MIN;
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 2);
+  env.files['00_upload'] = [];
+  env.ctx.tick();
+  assert.strictEqual(env.props.UPLOAD_REMINDED, undefined);
+});
+
+test('옮기기 알림: UPLOAD_QUIET_MIN으로 시간을 바꾸고 0이면 끈다. 잘못된 값은 20분', () => {
+  for (const [value, count] of [['45', 0], ['25', 1], ['0', 0], ['abc', 1], ['', 1]]) {
+    const env = makeEnv({files: {'00_upload': [uploaded('a.mp4', 30)]}, props: {UPLOAD_QUIET_MIN: value}});
+    env.ctx.tick();
+    assert.strictEqual(notes(env).length, count, 'UPLOAD_QUIET_MIN=' + value);
+  }
+});
+
+test('옮기기 알림: 업로드 폴더 확인이 실패해도 01_inbox 처리는 시작한다', () => {
+  const env = makeEnv({files: {'00_upload': [uploaded('a.mp4', 30, {broken: true})], '01_inbox': [video('b.mp4')]}});
+  assert.match(env.ctx.tick(), /실행 요청함/);
+});
+
+const waiting = (minAgo, over = {}) => makeEnv(Object.assign(
+  {files: {'00_upload': [uploaded('a.mp4', minAgo + 40), uploaded('b.mp4', minAgo)], '01_inbox': []}}, over));
+
+test('자동 시작: 마지막 업로드 뒤 60분이 지나면 모두 옮기고 같은 확인에서 처리를 시작한다', () => {
+  const env = waiting(59);
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 0);
+  env.now += MIN;
+  assert.match(env.ctx.tick(), /영상 2개 발견 — Kaggle 실행 요청함/);
+  assert.deepStrictEqual(env.files['01_inbox'].map((f) => f.name), ['a.mp4', 'b.mp4']);
+  assert.strictEqual(env.files['00_upload'].length, 0);
+  assert.deepStrictEqual(notes(env).map((n) => n.title),
+    ['영상 2개가 업로드 폴더에 있습니다', '영상 2개를 자동으로 옮겼습니다']);
+  env.now += 5 * MIN;
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 2);
+});
+
+test('자동 시작: 2026-12-27처럼 39분 뒤에 큰 파일이 들어와도 앞서 온 뒷부분만 먼저 옮기지 않는다', () => {
+  const env = makeEnv({files: {'00_upload': [uploaded('1b.mp4', 0), uploaded('3b.mp4', 0)], '01_inbox': []}});
+  for (let m = 0; m < 39; m += 5) { env.ctx.tick(); env.now += 5 * MIN; }
+  assert.strictEqual(env.files['01_inbox'].length, 0);
+  env.files['00_upload'].push(Object.assign(video('1a.mp4'), {at: env.now}));
+  env.now += 59 * MIN;
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 0);
+  env.now += MIN;
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 3);
+});
+
+test('자동 시작: 커널이 돌고 있거나 방금 띄웠으면 옮기지 않고 기다린다', () => {
+  const env = waiting(70, {status: 'KERNEL_WORKER_STATUS_RUNNING'});
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 0);
+  env.status = 'KERNEL_WORKER_STATUS_COMPLETE';
+  env.props.LAST_PUSH_AT = String(env.now - 5 * MIN);
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 0);
+  env.now += 6 * MIN;
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 2);
+});
+
+test('자동 시작: UPLOAD_AUTO_MIN으로 시간을 바꾸고 0이면 끈다(알림은 그대로)', () => {
+  for (const [value, moved] of [['0', 0], ['90', 0], ['45', 2], ['abc', 2]]) {
+    const env = waiting(65, {props: {UPLOAD_AUTO_MIN: value}});
+    env.ctx.tick();
+    assert.strictEqual(env.files['01_inbox'].length, moved, 'UPLOAD_AUTO_MIN=' + value);
+  }
+  const off = waiting(65, {props: {UPLOAD_AUTO_MIN: '0'}});
+  off.ctx.tick();
+  assert.match(notes(off)[0].message, /옮겨야 하이라이트 제작이 시작됩니다/);
+  const silent = waiting(65, {props: {UPLOAD_QUIET_MIN: '0'}});
+  silent.ctx.tick();
+  assert.strictEqual(silent.files['01_inbox'].length, 2);
+});
+
+test('자동 시작: 옮기지 못하면 한 번 알리고 01_inbox 처리는 이어 간다', () => {
+  const env = waiting(70);
+  env.files['00_upload'][1].stuck = true;
+  assert.match(env.ctx.tick(), /영상 1개 발견/);
+  env.now += 20 * MIN;
+  env.ctx.tick();
+  const failed = notes(env).filter((n) => /옮기지 못했습니다/.test(n.title));
+  assert.strictEqual(failed.length, 1);
+  assert.match(failed[0].message, /2개 중 1개만/);
+});
+
+test('자동 시작: Kaggle 상태를 확인하지 못하면 옮기지 않고 자동 시작 오류로 알린다', () => {
+  const env = waiting(70, {status: 401});
+  env.ctx.tick();
+  env.ctx.tick();
+  assert.strictEqual(env.files['01_inbox'].length, 0);
+  assert.strictEqual(notes(env)[0].title, '하이라이트 자동 시작 오류');
+});
+
+test('옮기기 알림: ntfy가 받지 않으면 보낸 것으로 치지 않고 다음 확인에서 다시 보낸다', () => {
+  const env = makeEnv({files: {'00_upload': [uploaded('a.mp4', 30)]}});
+  env.ntfyCode = 429;
+  env.ctx.tick();
+  assert.strictEqual(env.props.UPLOAD_REMINDED, undefined);
+  env.ntfyCode = 200;
+  env.ctx.tick();
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 2);
+});
+
+test('오류 알림: 한 번은 넘기고 두 번 이어지면 한 번만, 회복 뒤 다시 실패하면 또 알린다', () => {
+  const env = makeEnv({files: {'01_inbox': [video('a.mp4')]}, status: 401});
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 0);
+  for (let i = 0; i < 3; i++) env.ctx.tick();
+  assert.strictEqual(notes(env).length, 1);
+  assert.match(notes(env)[0].title, /자동 시작 오류/);
+  assert.match(notes(env)[0].message, /HTTP 401/);
+  assert.doesNotMatch(JSON.stringify(notes(env)[0]), /Unauthenticated|KGAT/);   // 오류 전문은 밖으로 보내지 않는다
+  env.status = 'COMPLETE';
+  assert.match(env.ctx.tick(), /실행 요청함/);
+  assert.strictEqual(env.props.TICK_ERRORS, undefined);
+  env.status = 401;
+  env.ctx.tick();
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 2);
+});
+
+test('오류 알림: 1시간마다 확인하는 요일에 건너뛴 확인은 오류 횟수를 지우지 않는다', () => {
+  const env = makeEnv({files: {'01_inbox': [video('a.mp4')]}, status: 401, now: WEDNESDAY_NOON});
+  env.ctx.tick();
+  env.now += 5 * MIN;
+  assert.match(env.ctx.tick(), /건너뜀/);
+  env.now += 55 * MIN;
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 1);
+});
+
+test('오류 알림: Kaggle 설정이 빠진 경우도 알린다', () => {
+  const env = makeEnv({props: {KAGGLE_API_TOKEN: ''}});
+  env.ctx.tick();
+  env.ctx.tick();
+  assert.strictEqual(notes(env).length, 1);
 });
 
 // ═══ 검토 페이지 · 자동 게시 (MONTHLY_PLAN.md Phase 2) ═══════════════════════════

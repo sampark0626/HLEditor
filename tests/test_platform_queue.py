@@ -8,7 +8,7 @@ import pytest
 from test_inbox_runner import Harness
 from test_publish import YT, analyzed, games, late_tag, publish_request
 
-from kaggle_runner.platform_sync import ENDPOINT, QUEUE_FILE, PlatformSync, first_drive_link
+from kaggle_runner.platform_sync import ENDPOINT, QUEUE_FILE, PlatformSync, drive_links
 
 D = "2026-09-27"
 KEY = "test-key-do-not-log"
@@ -73,7 +73,9 @@ def day_game(h):
 
 def assert_no_secrets(h):
     text = "\n".join(h.logs) + json.dumps(h.notes, ensure_ascii=False) + json.dumps(queue(h) or [])
-    assert KEY not in text and "127.0.0.1" not in text
+    assert KEY not in text
+    # 사이트 주소는 BAND 글의 하이라이트 화면 안내에만 나온다(공개 주소)
+    assert "127.0.0.1" not in text.replace(f"{h.settings.platform_url}/#video", "")
 
 
 # ─── 성공 / 드라이브 링크 없음 ───────────────────────────────────────────────
@@ -106,9 +108,20 @@ def test_no_drive_field_when_originals_are_not_shared(tmp_path, monkeypatch, sit
     assert "drive" not in body and body["url"] == "https://youtu.be/1경기"
 
 
-def test_first_drive_link():
-    assert first_drive_link(["C:/local.mp4", DRIVE, DRIVE + "2"]) == DRIVE
-    assert first_drive_link(["C:/local.mp4"]) is None and first_drive_link(None) is None
+def test_drive_links():
+    assert drive_links(["C:/local.mp4", DRIVE, DRIVE + "2"]) == [DRIVE, DRIVE + "2"]
+    assert drive_links(["C:/local.mp4"]) == [] and drive_links(None) == []
+
+
+def test_split_game_sends_every_original_and_the_band_post_links_the_site(tmp_path, monkeypatch, site):
+    h = Harness(tmp_path, monkeypatch, platform_url=site.url, platform_key=KEY)
+    h.store.share = lambda file_id, key: DRIVE + ("&p=1" if "원본1" in file_id else "&p=2")
+    h.add("p1.mp4", 1800, start_min=0)
+    h.add("p2.mp4", 600, start_min=30)
+    h.run()
+    [body] = site.bodies
+    assert body["drive"] == DRIVE + "&p=1" and body["drives"] == [DRIVE + "&p=1", DRIVE + "&p=2"]
+    assert "drive.google.com" not in h.notes[0]["message"] and h.notes[0]["message"].endswith(f"{site.url}/#video")
 
 
 # ─── 서버 오류 → 다시 보내기 ─────────────────────────────────────────────────
@@ -119,14 +132,14 @@ def test_server_error_keeps_the_publish_and_the_next_run_resends(tmp_path, monke
     assert day_game(h)["yt_url"] == "https://youtu.be/1경기" and h.files("done") and not h.files("failed")
     [item] = queue(h)
     assert item["body"] == site.bodies[0] and "HTTP 500" in item["error"]
-    [note] = h.notes
-    assert "https://youtu.be/1경기" in note["message"] and "※ 1경기: 한울타리 경기 기록에" in note["message"]
-    assert note["tags"] == ["soccer", "warning"]
+    check, post = h.notes
+    assert "https://youtu.be/1경기" in post["message"] and "※ 1경기: 한울타리 경기 기록에" in check["message"]
+    assert (check["tags"], post["tags"]) == (["warning"], ["soccer"])
     assert_no_secrets(h)
 
     h.run()                                                        # 새 영상이 없어도 남은 것을 보낸다
     assert len(site.bodies) == 3 and site.bodies[2] == site.bodies[0]
-    assert queue(h) == [] and len(h.published) == 1 and len(h.notes) == 1
+    assert queue(h) == [] and len(h.published) == 1 and len(h.notes) == 2
 
 
 def test_retry_at_the_end_of_the_run_leaves_no_warning(tmp_path, monkeypatch, site):
