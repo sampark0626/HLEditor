@@ -21,7 +21,7 @@ from pathlib import Path
 
 import soccer_highlights as sh
 import youtube_uploader as yt_up
-from kaggle_runner import naming, tags
+from kaggle_runner import goal_check, naming, tags
 from kaggle_runner.common import (
     clips_file,
     day_file,
@@ -80,7 +80,7 @@ def _shots(clips: list[dict], pre_sec: float):
     offset = 0.0
     for clip in clips:
         for cand in clip.get("cands") or []:
-            kind = (cand.get("type") or "").strip().lower()
+            kind = goal_check.final_kind(cand)
             if kind not in yt_up.SHOT_TYPES:
                 continue
             peak = float(cand.get("peak") or 0)

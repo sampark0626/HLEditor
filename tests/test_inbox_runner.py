@@ -58,6 +58,7 @@ class Harness:
         self.build_fail = set()
         self.verdict = lambda c: {"highlight": True, "confidence": 0.9, "type": "goal", "reason": "골"}
         settings.setdefault("youtube_upscale_height", 0)  # 업스케일은 test_youtube_upscale_*에서 따로 시험한다
+        settings.setdefault("goal_check_model", "")     # 유료 호출이라 끈다 — 켠 흐름은 test_goal_check.py에서 시험한다
         settings.setdefault("field_end", False)         # 클립 파일이 가짜 바이트라 골대 쪽 판별은 따로 시험한다(test_field_end_*)
         self.settings = ir.Settings(gemini_key="k", default_title="한울타리 FC 경기영상", **settings)
         self.notifier = Notifier("hl-topic", post=self._post, log=lambda m: None)

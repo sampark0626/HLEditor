@@ -47,7 +47,7 @@ import config  # noqa: E402
 import soccer_highlights as sh  # noqa: E402
 import theme_scan  # noqa: E402
 import youtube_uploader as yt_up  # noqa: E402
-from kaggle_runner import field_end, grouping, naming  # noqa: E402
+from kaggle_runner import field_end, goal_check, grouping, naming  # noqa: E402
 from kaggle_runner.analysis import analyze_candidates  # noqa: E402
 from kaggle_runner.common import (  # noqa: E402
     AUTH_HELP,
@@ -157,6 +157,8 @@ class Settings:
     theme_model: str = theme_scan.THEME_MODEL     # 비밀값 THEME_MODEL
     theme_fps: float = theme_scan.THEME_FPS       # 비밀값 THEME_FPS — 초당 장면 수
     weekly_max_min: float = 7.0       # 비밀값 WEEKLY_MAX_MIN — 주간 하이라이트 최대 길이(분), HL_THEME일 때만 적용
+    # 비밀값 GOAL_CHECK_MODEL — 채택한 골·슈팅·세이브를 이 모델로 다시 봐 골인지 가린다(goal_check.py). "0"으로 끈다.
+    goal_check_model: str = goal_check.MODEL
     # 비밀값 PLATFORM_URL·PLATFORM_KEY — 한울타리 경기 기록 사이트에 하이라이트 링크를 보낸다(platform_sync.py).
     # 둘 중 하나라도 비면 꺼진다. 보내기 실패로 처리를 멈추지 않는다.
     platform_url: str = ""
@@ -223,6 +225,8 @@ def settings_from(secrets: dict, args) -> Settings:
         theme_model=str(secrets.get("THEME_MODEL") or "").strip() or theme_scan.THEME_MODEL,
         theme_fps=num("THEME_FPS", theme_scan.THEME_FPS),
         weekly_max_min=num("WEEKLY_MAX_MIN", 7.0),
+        goal_check_model={"": goal_check.MODEL, "0": ""}.get(
+            v := str(secrets.get("GOAL_CHECK_MODEL") or "").strip(), v),
         platform_url=str(secrets.get("PLATFORM_URL") or "").strip(),
         platform_key=str(secrets.get("PLATFORM_KEY") or "").strip(),
     )
@@ -351,6 +355,7 @@ def _clip_cand(c: dict) -> dict:
     pan = c.get("pan")
     return {"peak": num(c.get("peak"), 2), "type": c.get("type"),
             "confidence": num(c.get("confidence"), 3), "delta_db": num(c.get("delta_db"), 2),
+            **({"goal_check": c["goal_check"]} if c.get("goal_check") else {}),
             "pan": {"pos": pan.get("pos"), "state": pan.get("state")} if pan else None}
 
 
@@ -974,6 +979,10 @@ class InboxRunner:
             selected = sorted(strongest[: self.s.max_segments], key=lambda c: c["peak"])
         self.log(f"[{label}] 후보 {len(cands)}개 → 채택 {len(selected)}개 (확인필요 {len(maybe)}개), "
                  f"팬 {info['pan']}, 비용 ${(info['usage'] or {}).get('cost_usd', 0)}")
+        if self.s.goal_check_model and gemini_key and selected:
+            info["goal_check"] = goal_check.recheck(video, game_dir, selected, gemini_key,
+                                                    self.s.goal_check_model, log=self.log)
+            self.log(f"[{label}] 골 재판독 {info['goal_check']}")
         windows = None
         if theme is not None and selected:
             # 데시벨 구간은 10초(theme_scan.DB_PRE_SEC·DB_POST_SEC) — 13초면 데시벨 장면만으로 7분이 차 AI 장면 자리가 없다
@@ -1163,6 +1172,8 @@ class InboxRunner:
                        "VISION_MODEL": sh.VISION_MODEL if info["vision_used"] else None},
             "candidates": cands,
         }
+        if info.get("goal_check"):
+            payload["goal_check"] = info["goal_check"]
         if theme is not None:             # HL_THEME — AI 테마 장면과 7분 규칙 구간(THEME_PLAN.md 3-5)
             payload["theme"] = theme
         try:
