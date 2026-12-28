@@ -34,6 +34,8 @@ var SLOW_INTERVAL_MIN = 55;   // FAST_DAYS가 아닌 요일의 확인 간격(5�
 var BREAKER_LIMIT = 3;        // 연속 실패 이만큼이면 자동 실행을 멈춘다
 var FLOW_EVERY_MIN = 50;      // 한울타리 사이트에 같은 단계를 다시 알리는 간격 — 화면은 두 시간 넘게 소식이 없으면 멈춘 것으로 본다
 var FLOW_URL = 'https://hanultari-vote.onrender.com';   // 문서에 주소를 안 적으면 이 주소 (platform_sync.py와 같다)
+var REVIEW_VIEW_MIN = 120;    // 검토할 경기가 있으면 사이트의 목록을 이 간격으로 다시 보낸다(장면 사진 주소가 몇 시간짜리라)
+var REVIEW_BODY_MAX = 200000; // 사이트가 한 번에 받는 크기(256KB)보다 넉넉히 작게
 var TICK_ERROR_LIMIT = 2;     // 확인·실행 요청 자체가 이만큼 이어서 실패하면 알린다(한 번짜리 통신 오류는 넘긴다)
 
 // raw GitHub에서 받지 못할 때 쓰는 kernel_bootstrap.py 사본 — 저장소 파일과 같게 유지한다
@@ -56,10 +58,13 @@ var BOOTSTRAP_FALLBACK = [
 
 /** 시간 트리거와 실행 링크가 부르는 진입점. 결과는 실행 기록(로그)에 남기고 문자열로 돌려준다. */
 function tick(opts) {
+  var forced = !!(opts && opts.force === true);
+  // 사이트에서 단장이 누른 검토·게시를 먼저 가져와 적용한다. 적용한 것이 게시면 확인 요일이 아니어도 바로 이어서 시작한다
+  if (!forced && syncReview_()) forced = true;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return log_('다른 확인이 진행 중입니다');
   try {
-    var msg = tick_(!!(opts && opts.force === true));
+    var msg = tick_(forced);
     // 건너뛴 확인은 성공이 아니다 — 1시간마다 확인하는 요일에 오류 횟수가 지워지지 않게 그대로 둔다
     if (msg.indexOf('건너뜀') !== 0) clearTickErrors_();
     return log_(msg);
@@ -933,6 +938,10 @@ function viewGame_(game, clipsDoc) {
 /** 검토가 필요한 경기와 최근 경기 목록. */
 function reviewList() {
   assertOwner_();
+  return listDays_();
+}
+
+function listDays_() {
   var folder = stateFolder_(rootFolderId_());
   var now = Date.now();
   var minDate = kstDate_(now - RECENT_DAYS * 86400000);
@@ -998,8 +1007,15 @@ function toIdx_(value) {
  */
 function reviewSetGame(date, label, fields) {
   assertOwner_();
+  var result = setGame_(date, label, fields);
+  if (result.retitle || result.kick) tick({force: true});
+  return result.view;
+}
+
+/** 본인 확인은 부르는 쪽이 한다(검토 페이지 = assertOwner_, 사이트 = 단장 계정으로만 넣을 수 있는 요청함). */
+function setGame_(date, label, fields) {
   checkKey_(date, label);
-  var result = withLock_(function () {
+  return withLock_(function () {
     var folder = requireState_();
     var game = loadGame_(folder, date, label);
     if (EDITABLE_STATES.indexOf(game.status) < 0) {
@@ -1034,8 +1050,6 @@ function reviewSetGame(date, label, fields) {
     var kick = maybeStartMonthly_(folder, game.date.slice(0, 7));
     return {retitle: retitle, kick: kick, view: viewGame_(game, readJson_(folder, clipsName_(date, label)))};
   });
-  if (result.retitle || result.kick) tick({force: true});
-  return result.view;
 }
 
 /**
@@ -1044,8 +1058,14 @@ function reviewSetGame(date, label, fields) {
  */
 function reviewTagClip(date, label, idx, tag) {
   assertOwner_();
+  var one = {};
+  one[toIdx_(idx)] = tag || {};
+  return tagClips_(date, label, one, true);
+}
+
+/** 클립 여러 개의 태그 {번호: 태그}를 한 번에 저장한다. strict가 아니면 수비가 아닌 클립의 실점 표시는 오류 대신 뺀다. */
+function tagClips_(date, label, patches, strict) {
   checkKey_(date, label);
-  idx = toIdx_(idx);
   return withLock_(function () {
     var folder = requireState_();
     var game = loadGame_(folder, date, label);
@@ -1053,30 +1073,29 @@ function reviewTagClip(date, label, idx, tag) {
       throw new Error('지금은 고칠 수 없습니다(상태: ' + game.status + ') — 게시가 끝난 뒤에 고치세요');
     }
     var clipsDoc = readJson_(folder, clipsName_(date, label));
-    var clip = ((clipsDoc && clipsDoc.clips) || []).filter(function (c) { return c.idx === idx; })[0];
-    if (!clip) throw new Error('클립 ' + idx + '번이 없습니다');
-
-    var patch = tag || {};
-    var t = {};
-    var current = clipTag_(game, idx);
-    Object.keys(current).forEach(function (k) { t[k] = current[k]; });
-    if ('side_override' in patch) {
-      if (patch.side_override === ATTACK || patch.side_override === DEFENSE) t.side_override = patch.side_override;
-      else delete t.side_override;
-    }
-    if ('removed' in patch) { if (patch.removed) t.removed = true; else delete t.removed; }
-    if ('conceded' in patch) { if (patch.conceded) t.conceded = true; else delete t.conceded; }
-
     var tags = {};
     Object.keys(game.clip_tags || {}).forEach(function (k) { tags[k] = game.clip_tags[k]; });
-    tags[String(idx)] = t;
-    var probe = {kind: game.kind, attack_end: game.attack_end, switch_at_idx: game.switch_at_idx, clip_tags: tags};
-    if (t.conceded && sideOf_(clip, probe) !== DEFENSE) {
-      if (patch.conceded) throw new Error('실점은 수비 클립에서만 표시할 수 있습니다');
-      delete t.conceded;                              // 수비가 아니게 바뀌었으면 실점 표시도 지운다
-    }
-    if (Object.keys(t).length) tags[String(idx)] = t;
-    else delete tags[String(idx)];
+    Object.keys(patches).forEach(function (key) {
+      var idx = toIdx_(key), patch = patches[key] || {};
+      var clip = ((clipsDoc && clipsDoc.clips) || []).filter(function (c) { return c.idx === idx; })[0];
+      if (!clip) throw new Error('클립 ' + idx + '번이 없습니다');
+      var t = {}, current = tags[String(idx)] || {};
+      Object.keys(current).forEach(function (k) { t[k] = current[k]; });
+      if ('side_override' in patch) {
+        if (patch.side_override === ATTACK || patch.side_override === DEFENSE) t.side_override = patch.side_override;
+        else delete t.side_override;
+      }
+      if ('removed' in patch) { if (patch.removed) t.removed = true; else delete t.removed; }
+      if ('conceded' in patch) { if (patch.conceded) t.conceded = true; else delete t.conceded; }
+
+      tags[String(idx)] = t;
+      var probe = {kind: game.kind, attack_end: game.attack_end, switch_at_idx: game.switch_at_idx, clip_tags: tags};
+      if (t.conceded && sideOf_(clip, probe) !== DEFENSE) {
+        if (patch.conceded && strict) throw new Error('실점은 수비 클립에서만 표시할 수 있습니다');
+        delete t.conceded;                              // 수비가 아니게 바뀌었으면 실점 표시도 지운다
+      }
+      if (!Object.keys(t).length) delete tags[String(idx)];
+    });
     game.clip_tags = tags;
     game.tagged_at = nowIso_();
     game.tag_source = 'manual';
@@ -1092,8 +1111,14 @@ function reviewTagClip(date, label, idx, tag) {
  */
 function reviewPublish(date, labels) {
   assertOwner_();
+  var out = publishGames_(date, labels);
+  if (out.started.length) out.tick = tick({force: true});
+  return out;
+}
+
+function publishGames_(date, labels) {
   checkDate_(date);
-  var out = withLock_(function () {
+  return withLock_(function () {
     var folder = requireState_();
     var games = listGames_(folder, {date: date});
     var wanted = (labels && labels.length) ? labels : games.filter(function (g) {
@@ -1119,8 +1144,6 @@ function reviewPublish(date, labels) {
     if (started.length) addRequest_(folder, {type: 'publish', date: date});
     return {started: started, skipped: skipped};
   });
-  if (out.started.length) out.tick = tick({force: true});
-  return out;
 }
 
 /** 최근에 쓴 상대 이름(칩). */
@@ -1141,6 +1164,10 @@ var THUMB_SIZE = 'w640';
 
 function reviewThumbs(fileIds) {
   assertOwner_();
+  return thumbs_(fileIds);
+}
+
+function thumbs_(fileIds) {
   var ids = (fileIds || []).filter(function (id) { return /^[A-Za-z0-9_-]{10,200}$/.test(String(id)); });
   ids = ids.filter(function (id, i) { return ids.indexOf(id) === i; }).slice(0, THUMB_MAX);
   if (!ids.length) return {};
@@ -1437,8 +1464,14 @@ function reviewMonth(month) {
  */
 function reviewRebuildMonth(month) {
   assertOwner_();
+  var out = rebuildMonth_(month);
+  out.tick = tick({force: true});
+  return out;
+}
+
+function rebuildMonth_(month) {
   checkMonth_(month);
-  var out = withLock_(function () {
+  return withLock_(function () {
     var folder = requireState_();
     if (!gamesOfMonth_(folder, month).length) throw new Error(korMonth_(month) + '에 경기 기록이 없습니다');
     var doc = readJson_(folder, monthlyName_(month));
@@ -1449,6 +1482,168 @@ function reviewRebuildMonth(month) {
     startMonthly_(folder, doc);
     return {started: true};
   });
-  out.tick = tick({force: true});
-  return out;
+}
+
+// ─── 한울타리 사이트의 검토 화면 ─────────────────────────────────────────────
+// 사이트는 이 스크립트를 부를 수 없다. 그래서 5분 확인 때 이쪽에서 묻는다:
+//   ① 검토 목록(view)이 바뀌었으면 보내고 ② 단장이 누른 요청(ops)을 받아 ③ 위의 같은 함수로 적용한 뒤 ④ 결과(done)와 새 목록을 돌려준다.
+// 사이트는 단장 본인 계정의 요청만 받아 두고(match-routes.js isOwner), 연동 키가 맞을 때만 내준다.
+// 무료 서버가 밤낮으로 깨어 있지 않게, 검토할 경기가 없는 날은 한 시간에 한 번만 묻는다.
+
+/** 이어서 바로 확인(tick)해야 할 요청을 적용했으면 true. 사이트가 안 되더라도 영상 처리는 멈추지 않는다. */
+function syncReview_() {
+  var props = PropertiesService.getScriptProperties();
+  var kick = false;
+  try {
+    var rootId = props.getProperty('ROOT_FOLDER_ID');
+    if (!rootId) return false;
+    var now = new Date();
+    var fastDays = String(props.getProperty('FAST_DAYS') || '7,1').split(',').map(Number);
+    var busy = props.getProperty('REVIEW_BUSY') === '1';
+    var last = Number(props.getProperty('REVIEW_SYNC_AT') || 0);
+    if (!busy && !isFastDay_(now, fastDays) && now.getTime() - last < SLOW_INTERVAL_MIN * 60000) return false;
+    var folder = stateFolder_(rootId);
+    if (!folder) return false;
+    var site = platformDoc_(rootId);
+    if (!site) return false;
+    props.setProperty('REVIEW_SYNC_AT', String(now.getTime()));
+
+    var sig = reviewSignature_(folder);
+    var stale = busy && now.getTime() - Number(props.getProperty('REVIEW_VIEW_AT') || 0) > REVIEW_VIEW_MIN * 60000;
+    var send = sig !== props.getProperty('REVIEW_SIG') || stale;
+    var answer = postReview_(site, send ? {view: siteView_(props)} : {});
+    if (send) reviewSent_(props, sig, now);
+    if (!answer.ops.length && !answer.needView) return false;
+
+    var done = answer.ops.map(function (op) {
+      var result = doneBefore_(props, op.id);
+      if (!result) {
+        result = applyOp_(op);
+        if (result.kick) kick = true;
+        result = {id: op.id, ok: result.ok, text: result.text};
+        rememberDone_(props, result);                     // 답을 못 전해도 다음에 같은 요청을 두 번 하지 않는다
+      }
+      return result;
+    });
+    sig = reviewSignature_(folder);
+    postReview_(site, {view: siteView_(props), done: done});
+    reviewSent_(props, sig, now);
+  } catch (e) {
+    console.warn('사이트와 검토 목록을 맞추지 못했습니다: ' + (e && e.message ? e.message : e));
+  }
+  return kick;
+}
+
+function postReview_(site, body) {
+  var resp = UrlFetchApp.fetch(site.url + '/api/matches/review/sync', {
+    method: 'post', contentType: 'application/json', headers: {'x-hl-key': site.key},
+    payload: JSON.stringify(body), followRedirects: false, muteHttpExceptions: true
+  });
+  if (resp.getResponseCode() !== 200) throw new Error('HTTP ' + resp.getResponseCode());
+  var out = JSON.parse(resp.getContentText());
+  return {ops: Array.isArray(out.ops) ? out.ops.slice(0, 20) : [], needView: !!out.needView};
+}
+
+function reviewSent_(props, sig, now) {
+  props.setProperty('REVIEW_SIG', sig);
+  props.setProperty('REVIEW_VIEW_AT', String(now.getTime()));
+}
+
+/** 경기·클립·월간 파일이 바뀌었는지 한 줄로. 파일 내용을 읽지 않아 자주 불러도 가볍다. */
+function reviewSignature_(folder) {
+  var it = folder.getFiles(), rows = [];
+  while (it.hasNext()) {
+    var f = it.next(), name = f.getName();
+    if (/^(games|clips|monthly)_.+\.json$/.test(name) && !f.isTrashed()) rows.push(name + ':' + f.getLastUpdated().getTime());
+  }
+  var h = 5381, text = rows.sort().join('|');
+  for (var i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) % 4294967296;
+  return rows.length + '-' + h;
+}
+
+/** 사이트에 보낼 목록: 손볼 경기와 최근 2주 경기, 그리고 월간. 손볼 경기가 있는지도 적어 둔다(다음 확인 간격). */
+function siteView_(props) {
+  var folder = stateFolder_(rootFolderId_());
+  var list = listDays_();
+  var recent = kstDate_(Date.now() - 14 * 86400000);
+  var games = [], busy = false;
+  list.days.forEach(function (day) {
+    day.games.forEach(function (g) {
+      if (UNPUBLISHED.indexOf(g.status) >= 0 || g.status === 'failed') busy = true;
+      if ((g.attention || day.date >= recent) && games.length < 24) games.push({date: day.date, label: g.label});
+    });
+  });
+  games = games.map(function (g) {
+    var v = viewGame_(loadGame_(folder, g.date, g.label), readJson_(folder, clipsName_(g.date, g.label)));
+    return {
+      date: v.date, label: v.label, status: v.status, name: v.name, kind: v.kind, opponent: v.opponent,
+      attackEnd: v.attackEnd, switchAtIdx: v.switchAtIdx, autoAt: v.autoAt, ytUrl: v.ytUrl, error: v.error,
+      editable: v.editable, publishable: v.publishable, hasEnd: v.hasEnd,
+      clips: v.clips.map(function (c) {
+        return {idx: c.idx, fileId: c.fileId, dur: c.dur, peak: c.peak, shots: c.shots, end: c.end,
+                sideOverride: c.sideOverride, removed: c.removed, conceded: c.conceded, source: c.source};
+      })
+    };
+  });
+  props.setProperty('REVIEW_BUSY', busy || list.months.some(function (m) { return MONTHLY_ACTIVE.indexOf(m.status) >= 0; }) ? '1' : '0');
+  var view = {games: games, opponents: list.opponents, months: list.months.map(function (m) {
+    return {month: m.month, status: m.status, games: m.games, untagged: m.untagged, ytUrl: m.ytUrl, canBuild: MONTHLY_ACTIVE.indexOf(m.status) < 0};
+  })};
+  var ids = [];
+  games.forEach(function (g) { g.clips.forEach(function (c) { if (c.fileId) ids.push(c.fileId); }); });
+  try {
+    var map = thumbs_(ids);
+    games.forEach(function (g) { g.clips.forEach(function (c) { if (map[c.fileId]) c.thumb = map[c.fileId]; }); });
+  } catch (e) { /* 사진이 없어도 목록은 보낸다 */ }
+  if (JSON.stringify(view).length > REVIEW_BODY_MAX) games.forEach(function (g) { g.clips.forEach(function (c) { delete c.thumb; }); });
+  while (games.length > 1 && JSON.stringify(view).length > REVIEW_BODY_MAX) games.pop();       // 오래된 날짜부터 뺀다
+  return view;
+}
+
+/** 요청 하나를 적용한다. {ok, text, kick}. 화면에 그대로 보일 짧은 말로 답한다. */
+function applyOp_(op) {
+  var saved = false, kick = false;
+  try {
+    if (op.type === 'month') {
+      rebuildMonth_(op.month);
+      return {ok: true, text: '월간 영상을 만들기 시작했습니다.', kick: true};
+    }
+    if (op.type !== 'game') throw new Error('모르는 요청입니다');
+    checkKey_(op.date, op.label);
+    if (op.fields && Object.keys(op.fields).length) {
+      var set = setGame_(op.date, op.label, op.fields);
+      kick = !!(set.retitle || set.kick);
+      saved = true;
+    }
+    if (op.clips && Object.keys(op.clips).length) {
+      tagClips_(op.date, op.label, op.clips, false);
+      saved = true;
+    }
+    if (!op.publish) return {ok: true, text: '저장했습니다.', kick: kick};
+    var out = publishGames_(op.date, [op.label]);
+    if (out.started.length) return {ok: true, text: '게시를 시작했습니다.', kick: true};
+    throw new Error(out.skipped[0].reason);
+  } catch (e) {
+    var why = String((e && e.message) || e);
+    return {ok: false, text: (saved ? '표시는 저장했지만 게시하지 못했습니다: ' : '반영하지 못했습니다: ') + why, kick: kick};
+  }
+}
+
+function doneList_(props) {
+  try {
+    var list = JSON.parse(props.getProperty('REVIEW_DONE') || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function doneBefore_(props, id) {
+  return doneList_(props).filter(function (d) { return d.id === id; })[0] || null;
+}
+
+function rememberDone_(props, result) {
+  var list = doneList_(props);
+  list.push({id: result.id, ok: result.ok, text: result.text.slice(0, 200)});
+  props.setProperty('REVIEW_DONE', JSON.stringify(list.slice(-20)));
 }

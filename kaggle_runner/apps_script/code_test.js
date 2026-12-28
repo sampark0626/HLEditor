@@ -49,6 +49,7 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
     getName: () => name, isTrashed: () => false, getId: () => 'id-' + name,
     getMimeType: () => (name === 'platform' ? 'application/vnd.google-apps.document' : 'application/json'),
     getBlob: () => ({getDataAsString: () => env.state[name]}),
+    getLastUpdated: () => new Date([...env.state[name]].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1e9, 7)),
     setContent: (text) => { env.state[name] = text; },
   });
   const stateFolder = () => ({
@@ -134,6 +135,13 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
       if (url.endsWith('/api/matches/flow')) {
         if (env.site === 'down') throw new Error('timeout');
         return response(env.site || 200, {ok: true});
+      }
+      if (url.endsWith('/api/matches/review/sync')) {
+        if (env.site === 'down') throw new Error('timeout');
+        const body = JSON.parse(opts.payload);
+        (body.done || []).forEach((d) => { env.ops = (env.ops || []).filter((o) => o.id !== d.id); });
+        if (body.done && env.lostAck) { env.lostAck = false; throw new Error('timeout'); }
+        return response(env.site || 200, {ops: body.done ? [] : env.ops || [], needView: false});
       }
       if (url === 'https://ntfy.sh/') return response(env.ntfyCode || 200, {id: 'n1'});
       throw new Error('unexpected url ' + url);
@@ -1352,6 +1360,94 @@ test('처리 상태: 사이트가 꺼져 있거나 문서가 없어도 처리는
     assert.strictEqual(env.of(KAGGLE + 'SaveKernel').length, 1);
     assert.strictEqual(env.props.FLOW_SENT, undefined);
     assert.strictEqual(env.props.TICK_ERRORS, undefined);
+  }
+});
+
+// ─── 사이트의 검토 화면 ─────────────────────────────────────────────────────
+const syncs = (env) => env.of(SITE + '/api/matches/review/sync').map((c) => c.body);
+const siteEnv = (game = {}, opts = {}) => makeEnv(Object.assign({files: {'01_inbox': [], '01_inbox_2d': []}, user: '', state: {
+  platform: DOC,
+  'games_2026-09-27_1경기.json': JSON.stringify(Object.assign({date: '2026-09-27', label: '1경기', status: 'pending', kind: null}, game)),
+  'clips_2026-09-27_1경기.json': JSON.stringify({clips: [1, 2, 3].map((idx) => ({idx, name: 'c' + idx, file_id: 'file-id-000' + idx,
+    dur: 10, end: idx === 3 ? 'tree' : 'building', cands: [{type: 'shot', peak: 60 * idx}]}))}),
+}}, opts));
+const gameOf = (env) => env.json('games_2026-09-27_1경기.json');
+
+test('사이트 검토: 목록은 바뀌었을 때만 보내고, 장면 사진과 필요한 칸만 싣는다', () => {
+  const env = siteEnv();
+  env.thumbs = {'file-id-0001': 'https://lh3.googleusercontent.com/x=s220'};
+  env.ctx.tick();
+  assert.strictEqual(syncs(env).length, 1);
+  const g = syncs(env)[0].view.games[0];
+  assert.deepStrictEqual([g.date, g.label, g.status, g.publishable, g.hasEnd, g.clips.length], ['2026-09-27', '1경기', 'pending', true, true, 3]);
+  assert.deepStrictEqual([g.clips[0].thumb, g.clips[1].thumb], ['https://lh3.googleusercontent.com/x=w640', undefined]);
+  env.now += 5 * MIN; env.ctx.tick();
+  assert.deepStrictEqual(syncs(env)[1], {});
+  env.now += 130 * MIN; env.ctx.tick();
+  assert.ok(syncs(env)[2].view, '사진 주소가 오래되면 다시 보낸다');
+});
+
+test('사이트 검토: 고른 값과 게시를 한 번에 적용하고 바로 실행을 요청한다 (로그인한 사람이 없는 시간 트리거에서)', () => {
+  const env = siteEnv();
+  env.ops = [{id: 'a1', type: 'game', date: '2026-09-27', label: '1경기', publish: true,
+    fields: {kind: 'opponent', opponent: '상대팀', attack_end: 'building'}, clips: {1: {removed: true}, 2: {conceded: true}, 3: {conceded: true}}}];
+  assert.match(env.ctx.tick(), /게시 요청 1건 발견/);
+  const g = gameOf(env);
+  assert.deepStrictEqual([g.status, g.kind, g.opponent, g.attack_end], ['publish', 'opponent', '상대팀', 'building']);
+  assert.deepStrictEqual(g.clip_tags, {1: {removed: true}, 3: {conceded: true}});      // 2번은 공격이라 실점이 아니다
+  assert.deepStrictEqual(syncs(env)[1].done, [{id: 'a1', ok: true, text: '게시를 시작했습니다.'}]);
+  assert.strictEqual(syncs(env)[1].view.games[0].status, 'publish');
+  assert.strictEqual(env.of(KAGGLE + 'SaveKernel').length, 1);
+});
+
+test('사이트 검토: 답이 전해지지 않아도 같은 요청을 두 번 하지 않는다', () => {
+  const env = siteEnv();
+  const op = {id: 'a1', type: 'game', date: '2026-09-27', label: '1경기', publish: false, fields: {kind: 'scrimmage'}, clips: {}};
+  env.ops = [op]; env.lostAck = true;
+  env.ctx.tick();
+  assert.strictEqual(gameOf(env).kind, 'scrimmage');
+  const file = 'games_2026-09-27_1경기.json';
+  env.state[file] = JSON.stringify(Object.assign(gameOf(env), {kind: null}));
+  env.ops = [op]; env.now += 5 * MIN; env.ctx.tick();
+  assert.strictEqual(gameOf(env).kind, null);
+  assert.deepStrictEqual(syncs(env).at(-1).done, [{id: 'a1', ok: true, text: '저장했습니다.'}]);
+});
+
+test('사이트 검토: 할 수 없는 요청은 이유를 돌려주고 상태를 바꾸지 않는다', () => {
+  for (const [game, op, why] of [
+    [{}, {publish: true, clips: {1: {removed: true}}}, /표시는 저장했지만 게시하지 못했습니다: 종류/],
+    [{status: 'running'}, {fields: {kind: 'scrimmage'}}, /반영하지 못했습니다: 지금은 고칠 수 없습니다/],
+    [{}, {label: '../x', publish: true}, /형식/], [{}, {type: 'delete'}, /모르는 요청/],
+    [{}, {clips: {9: {removed: true}}}, /9번이 없습니다/]]) {
+    const env = siteEnv(game), before = gameOf(env).status;
+    env.ops = [Object.assign({id: 'b', type: 'game', date: '2026-09-27', label: '1경기'}, op)];
+    env.ctx.tick();
+    const d = syncs(env)[1].done[0];
+    assert.strictEqual(d.ok, false); assert.match(d.text, why);
+    assert.strictEqual(gameOf(env).status, before);
+  }
+});
+
+test('사이트 검토: 손볼 경기가 없는 평일은 한 시간에 한 번, 있으면 5분마다 묻는다', () => {
+  const counts = [['published', 2], ['pending', 13]].map(([status, want]) => {
+    const env = siteEnv({status, kind: 'scrimmage'}, {now: WEDNESDAY_NOON});
+    for (let i = 0; i < 13; i++) { env.ctx.tick(); env.now += 5 * MIN; }
+    return [syncs(env).length, want];
+  });
+  counts.forEach(([got, want]) => assert.strictEqual(got, want));
+});
+
+test('사이트 검토: 월간 다시 만들기, 사이트가 꺼져 있어도 처리는 계속', () => {
+  const env = siteEnv({status: 'published', kind: 'scrimmage'});
+  env.ops = [{id: 'm', type: 'month', month: '2026-09'}];
+  env.ctx.tick();
+  assert.strictEqual(env.json('monthly_2026-09.json').status, 'build');
+  assert.strictEqual(syncs(env)[1].done[0].ok, true);
+  for (const site of ['down', 404, 503]) {
+    const e2 = siteEnv({}, {files: {'01_inbox': [video('a.mp4')], '01_inbox_2d': []}});
+    e2.site = site;
+    assert.match(e2.ctx.tick(), /실행 요청함/);
+    assert.strictEqual(e2.props.REVIEW_SIG, undefined);
   }
 });
 
