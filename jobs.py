@@ -498,7 +498,7 @@ def _process(jid):
     update(jid, status="ready", vision_used=True, usage=usage,
            candidates=cands, finished_at=time.monotonic())
     clear_progress(jid)
-    log.info("[%s] 판별 완료: $%.4f", jid, cost)
+    log.info("[%s] 판별 완료: $%.4f", jid, usage["cost_usd"])
 
 
 def _worker():

@@ -200,3 +200,23 @@ class TestStatePersistence:
             assert restored_job["approved"] == [1, 2]
         finally:
             jobs.JOBS.pop(jid, None)
+
+
+class TestProcessWithVision:
+    def test_job_ends_ready_with_cost_after_classification(self, tmp_path, monkeypatch):
+        """판별이 끝난 잡이 마지막 로그 줄의 오류로 '실패' 처리되면 안 된다."""
+        monkeypatch.setattr(config, "RESULTS_DIR", tmp_path)
+        monkeypatch.setattr(config, "load_gemini_api_key", lambda: "test-key")
+        monkeypatch.setattr(sh, "probe_duration", lambda video: 60.0)
+        monkeypatch.setattr(sh, "detect_spikes", lambda *a, **kw: [])
+        monkeypatch.setattr(sh, "classify_all_parallel",
+                            lambda *a, **kw: {"in": 1_000_000, "out": 1000, "thoughts": 0, "calls": 1})
+
+        jid = jobs.new_job(str(tmp_path / "video.mp4"))
+        try:
+            jobs._process(jid)
+            job = jobs.JOBS[jid]
+            assert job["status"] == "ready"
+            assert job["usage"]["cost_usd"] > 0
+        finally:
+            jobs.JOBS.pop(jid, None)
