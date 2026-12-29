@@ -141,7 +141,7 @@ function makeEnv({files = {}, status = 'COMPLETE', saveResponse = null, bootstra
         const body = JSON.parse(opts.payload);
         (body.done || []).forEach((d) => { env.ops = (env.ops || []).filter((o) => o.id !== d.id); });
         if (body.done && env.lostAck) { env.lostAck = false; throw new Error('timeout'); }
-        return response(env.site || 200, {ops: body.done ? [] : env.ops || [], needView: false});
+        return response(env.site || 200, {ops: body.done ? [] : env.ops || [], needView: false, judged: !!env.judged});
       }
       if (url === 'https://ntfy.sh/') return response(env.ntfyCode || 200, {id: 'n1'});
       throw new Error('unexpected url ' + url);
@@ -1449,6 +1449,21 @@ test('사이트 검토: 월간 다시 만들기, 사이트가 꺼져 있어도 �
     assert.match(e2.ctx.tick(), /실행 요청함/);
     assert.strictEqual(e2.props.REVIEW_SIG, undefined);
   }
+});
+
+test('골 판독이 끝나면 영상이 없어도 러너를 한 번 돌리고, 알릴 것이 없으면 돌리지 않는다', () => {
+  const env = siteEnv({status: 'published', kind: 'scrimmage'});
+  assert.match(env.ctx.tick(), /새 영상 없음/);
+  env.judged = true;
+  assert.match(env.ctx.tick(), /실행 요청함/);
+  assert.strictEqual(env.props.JUDGED_DUE, undefined);
+  const busy = siteEnv({status: 'published', kind: 'scrimmage'}, {status: 'RUNNING'});
+  busy.judged = true;
+  busy.ctx.tick();
+  assert.strictEqual(busy.calls.filter((c) => c.url.includes('SaveKernel')).length, 0);
+  busy.judged = false;                                  // 돌고 있던 러너가 끝에 가져갔다
+  busy.status = 'COMPLETE';
+  assert.match(busy.ctx.tick(), /새 영상 없음/);
 });
 
 let failed = 0;

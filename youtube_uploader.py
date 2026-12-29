@@ -440,8 +440,18 @@ def upload_video(
     return yt_url
 
 
-def update_video_snippet(video_id: str, title: str, first_line: str | None = None) -> None:
+def video_id_of(url: str) -> str:
+    """YouTube 주소(youtu.be/ID, youtube.com/watch?v=ID, /shorts/ID)에서 영상 id."""
+    m = re.search(r"(?:youtu\.be/|[?&]v=|/shorts/|/embed/|/live/)([\w-]{11})", url or "")
+    if not m:
+        raise ValueError("YouTube 주소에서 영상 id를 찾지 못했습니다")
+    return m[1]
+
+
+def update_video_snippet(video_id: str, title: str | None = None, first_line: str | None = None, edit=None) -> None:
     """이미 올린 영상의 제목(과 설명 첫 줄)만 바꾼다 — videos.update(50 units). 영상은 다시 올리지 않는다.
+
+    title을 안 주면 제목은 그대로 둔다. edit(설명)→새 설명을 주면 그것도 적용하고, 바뀐 것이 없으면 올리지 않는다.
 
     설명의 나머지(슈팅 장면 목록·푸터)는 그대로 둔다. 영상이 없거나 인증이 죽었으면 RuntimeError.
     """
@@ -462,6 +472,11 @@ def update_video_snippet(video_id: str, title: str, first_line: str | None = Non
         if first_line:
             rest = description.split("\n", 1)[1] if "\n" in description else ""
             description = first_line + ("\n" + rest if rest else "")
+        if edit:
+            description = edit(description)
+        title = title or old["title"]
+        if edit and (title, description) == (old.get("title"), old.get("description", "")):
+            return
         # videos.update(part=snippet)는 title·categoryId가 필요하다. 읽기 전용 필드는 보내지 않는다.
         snippet = {"title": title[:100], "description": description,
                    "categoryId": old.get("categoryId", "17")}

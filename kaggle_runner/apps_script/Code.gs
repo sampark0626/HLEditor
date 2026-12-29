@@ -100,7 +100,7 @@ function tick_(force) {
   var counts = countInbox_(cfg.rootFolderId);
   var total = counts.inbox + counts.inbox2d;
   // 검토 페이지의 게시·제목 변경 요청도 일거리다 — 인박스가 비어 있어도 커널을 띄워야 게시가 나간다(M10)
-  var requests = countPendingRequests_(cfg.rootFolderId);
+  var requests = countPendingRequests_(cfg.rootFolderId) + (props.getProperty('JUDGED_DUE') ? 1 : 0);
   var work = total + requests;
   var lastPush = props.getProperty('LAST_PUSH_AT');
   var outcomePending = !!lastPush && props.getProperty('OUTCOME_FOR') !== lastPush;
@@ -130,6 +130,7 @@ function tick_(force) {
   var useGpu = counts.inbox2d > 0;
   pushKernel_(cfg, useGpu);
   props.setProperty('LAST_PUSH_AT', String(now.getTime()));
+  props.deleteProperty('JUDGED_DUE');            // 못 했으면 사이트가 다시 알려 준다
   flow('queued', total);
   // 업로드가 아직 진행 중일 수 있어 "영상 N개 확인"은 기본으로 보내지 않는다 — 알림은 처리가
   // 다 끝난 뒤 러너가 한 통만 보낸다. 필요하면 NOTIFY_START=1.
@@ -1513,7 +1514,9 @@ function syncReview_() {
     var send = sig !== props.getProperty('REVIEW_SIG') || stale;
     var answer = postReview_(site, send ? {view: siteView_(props)} : {});
     if (send) reviewSent_(props, sig, now);
-    if (!answer.ops.length && !answer.needView) return false;
+    // 회원들이 골 판독을 마쳤으면 러너를 한 번 돌린다 — YouTube 구간 정보에 골을 적는다(judging.py)
+    if (answer.judged) { props.setProperty('JUDGED_DUE', '1'); kick = true; } else props.deleteProperty('JUDGED_DUE');
+    if (!answer.ops.length && !answer.needView) return kick;
 
     var done = answer.ops.map(function (op) {
       var result = doneBefore_(props, op.id);
@@ -1541,7 +1544,7 @@ function postReview_(site, body) {
   });
   if (resp.getResponseCode() !== 200) throw new Error('HTTP ' + resp.getResponseCode());
   var out = JSON.parse(resp.getContentText());
-  return {ops: Array.isArray(out.ops) ? out.ops.slice(0, 20) : [], needView: !!out.needView};
+  return {ops: Array.isArray(out.ops) ? out.ops.slice(0, 20) : [], needView: !!out.needView, judged: out.judged === true};
 }
 
 function reviewSent_(props, sig, now) {

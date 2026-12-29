@@ -65,6 +65,7 @@ from kaggle_runner.monthly import MonthlyBuilder, build_monthly_report  # noqa: 
 from kaggle_runner.notify import Notifier  # noqa: E402
 from kaggle_runner.platform_sync import DOC_NAME as PLATFORM_DOC  # noqa: E402
 from kaggle_runner.platform_sync import VIDEO_PAGE, PlatformSync, drive_links, parse_doc  # noqa: E402
+from kaggle_runner.judging import Judging  # noqa: E402
 from kaggle_runner.publish import Publisher, description_from_clips, scenes_from_clips  # noqa: E402
 from kaggle_runner.retention import cleanup_clips  # noqa: E402
 from kaggle_runner.stores import FOLDERS, DriveStore, LocalStore, RemoteFile  # noqa: E402
@@ -681,6 +682,7 @@ class InboxRunner:
                 log(f"[경기 기록] 구글 문서 {PLATFORM_DOC}를 읽지 못해 연동을 끕니다: {type(e).__name__}")
         self.platform = PlatformSync(p_url, p_key, dry_run=settings.dry_run, log=log, store=store)
         self.publisher = Publisher(self)                # 검토 뒤 게시·제목 변경(requests.json) — publish.py
+        self.judging = Judging(self)                    # 회원 골 판독 — 짧은 영상 보내기·YouTube 구간 정보(judging.py)
         self.monthly = MonthlyBuilder(self)             # 월간 영상(requests.json) — monthly.py
         self.local: dict[str, LocalPart] = {}
         self.report: list[dict] = []                    # 아직 알리지 않은 결과 — flush_report가 한 통으로 보낸다
@@ -723,6 +725,7 @@ class InboxRunner:
         self.cleanup()
         self.platform.flush()     # 지난 실행에서 경기 기록 사이트로 못 보낸 링크
         self.process_requests()   # 게시 요청은 빨리 나가야 하므로 인박스보다 먼저
+        self.judging.sync()       # 회원들이 판독을 마친 경기와 방금 게시한 경기의 짧은 영상
         deadline = self.now() + timedelta(seconds=MAX_RUN_SEC)
         while True:
             claimed = self.claim_new()
@@ -749,6 +752,7 @@ class InboxRunner:
             body = item["body"]
             if (body["date"], body["label"]) in self.platform.fresh:
                 self._record("site_fail", date=body["date"], label=f"{body['label']}경기", reason=item["error"])
+        self.judging.sync()                    # 링크가 다 간 뒤 — 사이트에 경기가 있어야 짧은 영상을 붙일 수 있다
         self.flush_report()
         self.summary["finished_at"] = iso(self.now())
         return self.summary
@@ -1033,6 +1037,9 @@ class InboxRunner:
         approved = [i for i, c in enumerate(cands) if id(c) in selected_ids]   # 썸네일·설명용 — 데시벨 후보 기준
         merged_2d = built.merged if windows is not None else None
 
+        if self.judging.enabled:
+            self.judging._quiet(f"{label} 짧은 영상", lambda: self.judging.keep_clips(
+                video, match_date, label, _clip_timeline(built), game_dir))
         originals = None
         if self.s.hl_review:
             # 검토 모드(Phase 2): YouTube에 바로 올리지 않고 클립을 06_clips에 남긴 채 pending으로 둔다.
